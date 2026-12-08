@@ -837,4 +837,293 @@ class ZhuyinSessionTest {
 
         assertEquals(listOf("甲", "乙", "嗎", "丙"), session.candidates.map { it.text })
     }
+
+    @Test
+    fun editsDefaultTheSelectionToTheEndOfTheNewComposition() {
+        val edit = SessionEdit("你", "ㄋㄧˇ")
+        assertEquals(3, edit.selectionStart)
+        assertEquals(3, edit.selectionEnd)
+
+        val empty = SessionEdit("ㄅ", "")
+        assertEquals(0, empty.selectionStart)
+        assertEquals(0, empty.selectionEnd)
+    }
+
+    @Test
+    fun typingInsertsAtTheCaretAndCollapsesAfterTheSymbol() {
+        val session = session(FakeLexicon())
+        session.typeReading("ㄅㄆ")
+        session.setSelection(1, 1)
+
+        assertEquals(SessionEdit("", "ㄅㄇㄆ", 2, 2), session.type("ㄇ"))
+
+        assertEquals("ㄅㄇㄆ", session.composing)
+        assertEquals(2, session.selectionStart)
+        assertEquals(2, session.selectionEnd)
+    }
+
+    @Test
+    fun typingReplacesTheSelection() {
+        val session = session(FakeLexicon())
+        session.typeReading("ㄅㄆ")
+        session.setSelection(0, 1)
+
+        assertEquals(SessionEdit("", "ㄇㄆ", 1, 1), session.type("ㄇ"))
+
+        assertEquals("ㄇㄆ", session.composing)
+        assertEquals(1, session.selectionStart)
+    }
+
+    @Test
+    fun toneInTheMiddleReplacesTheToneBeforeTheCaret() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄅˇ" to listOf("甲"),
+                "ㄅˊ" to listOf("乙"),
+                "ㄆ" to listOf("丙")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄅˇㄆ")
+        session.setSelection(2, 2)
+
+        assertEquals(SessionEdit("", "ㄅˊㄆ", 2, 2), session.type("ˊ"))
+
+        assertEquals("ㄅˊㄆ", session.composing)
+        assertEquals(2, session.selectionStart)
+    }
+
+    @Test
+    fun toneAfterALegalBaseInsertsBeforeTheRestOfTheSegment() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf("ㄔㄕ" to listOf("甲")),
+            legalBases = setOf("ㄔ")
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄔㄕ")
+        session.setSelection(1, 1)
+
+        assertEquals(SessionEdit("", "ㄔˊㄕ", 2, 2), session.type("ˊ"))
+
+        assertEquals("ㄔˊㄕ", session.composing)
+        assertEquals(2, session.selectionEnd)
+    }
+
+    @Test
+    fun backspaceDeletesTheSelectionOrTheCharacterBeforeTheCaret() {
+        val session = session(FakeLexicon())
+        session.typeReading("ㄅㄆㄇ")
+
+        session.setSelection(1, 2)
+        assertEquals(SessionEdit("", "ㄅㄇ", 1, 1), session.backspace())
+
+        session.setSelection(2, 2)
+        assertEquals(SessionEdit("", "ㄅ", 1, 1), session.backspace())
+
+        session.setSelection(0, 1)
+        assertEquals(SessionEdit("", "", 0, 0), session.backspace())
+        assertNull(session.backspace())
+    }
+
+    @Test
+    fun backspaceAtTheStartOfTheCompositionIsANoOpEdit() {
+        val session = session(FakeLexicon())
+        session.typeReading("ㄅㄆ")
+        session.setSelection(0, 0)
+
+        assertEquals(SessionEdit("", "ㄅㄆ", 0, 0), session.backspace())
+
+        assertEquals("ㄅㄆ", session.composing)
+        assertEquals(0, session.selectionStart)
+    }
+
+    @Test
+    fun spaceUsesThePrefixBeforeTheCaretForFirstToneAndCycling() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄅ" to listOf("甲"),
+                "ㄅˉ" to listOf("甲"),
+                "ㄅˇ" to listOf("甲", "乙")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄅˇㄆ")
+
+        // The prefix before the caret ends in a toned syllable, so space cycles.
+        session.setSelection(2, 2)
+        session.space()
+        assertEquals(1, session.selectedIndex)
+        assertEquals("ㄅˇㄆ", session.composing)
+        assertEquals(2, session.selectionStart)
+
+        // The prefix before the caret now ends in an untoned symbol, so space
+        // types first tone there instead of touching the toned syllable after.
+        session.setSelection(1, 1)
+        session.space()
+        assertEquals("ㄅˉㄆ", session.composing)
+        assertEquals(2, session.selectionStart)
+    }
+
+    @Test
+    fun movingTheCaretDoesNotResetTheCandidateChoice() {
+        val lexicon = FakeLexicon(mutableMapOf("ㄅˇ" to listOf("甲", "乙")))
+        val session = session(lexicon)
+        session.typeReading("ㄅˇ")
+        session.space()
+        assertEquals(1, session.selectedIndex)
+
+        session.setSelection(1, 1)
+        assertEquals(1, session.selectedIndex)
+
+        session.moveCaret(-1)
+        assertEquals(1, session.selectedIndex)
+    }
+
+    @Test
+    fun moveCaretClampsAndCollapsesTheSelection() {
+        val session = session(FakeLexicon())
+        session.typeReading("ㄅㄆㄇ")
+
+        session.setSelection(1, 2)
+        session.moveCaret(0)
+        assertEquals(1, session.selectionStart)
+        assertEquals(2, session.selectionEnd)
+
+        session.moveCaret(-1)
+        assertEquals(1, session.selectionStart)
+        assertEquals(1, session.selectionEnd)
+
+        session.setSelection(1, 2)
+        session.moveCaret(1)
+        assertEquals(2, session.selectionStart)
+        assertEquals(2, session.selectionEnd)
+
+        session.moveCaret(-100)
+        assertEquals(0, session.selectionStart)
+        session.moveCaret(100)
+        assertEquals(3, session.selectionStart)
+
+        session.setSelection(99, -5)
+        assertEquals(0, session.selectionStart)
+        assertEquals(3, session.selectionEnd)
+    }
+
+    @Test
+    fun pickWithTheCaretInTheMiddleCommitsTheLeadingCandidate() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄋㄧˇ" to listOf("你"),
+                "ㄐㄧ" to listOf("機")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄋㄧˇㄐㄧ")
+        assertEquals(listOf("你"), session.candidates.map { it.text })
+
+        session.setSelection(1, 2)
+
+        assertEquals(SessionEdit("你", "ㄐㄧ", 2, 2), session.pick(0))
+        assertEquals(2, session.selectionStart)
+        assertEquals(2, session.selectionEnd)
+        assertEquals(listOf("機"), session.candidates.map { it.text })
+    }
+
+    @Test
+    fun caretMovementAndBackspaceKeepWordByWordCorrection() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄅㄧ" to listOf("甲"),
+                "ㄅㄧˇ" to listOf("甲"),
+                "ㄆㄛ" to listOf("乙"),
+                "ㄆㄛˋ" to listOf("乙"),
+                "ㄇ" to listOf("丁"),
+                "ㄇㄛ" to listOf("丙")
+            ),
+            prefixes = mutableMapOf("ㄇㄛ" to listOf("丙"))
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄅㄧˇㄆㄛˋㄇㄛ")
+        assertEquals(listOf("甲乙丙", "甲"), session.candidates.map { it.text })
+
+        assertEquals(SessionEdit("甲", "ㄆㄛˋㄇㄛ", 5, 5), session.pick(1))
+        assertEquals(listOf("乙"), session.candidates.map { it.text })
+
+        session.setSelection(2, 2)
+        assertEquals(listOf("乙"), session.candidates.map { it.text })
+
+        session.moveCaret(-1)
+        assertEquals(listOf("乙"), session.candidates.map { it.text })
+
+        session.setSelection(5, 5)
+        assertEquals(SessionEdit("", "ㄆㄛˋㄇ", 4, 4), session.backspace())
+        assertEquals(listOf("乙"), session.candidates.map { it.text })
+
+        session.type("ㄛ")
+        assertEquals("ㄆㄛˋㄇㄛ", session.composing)
+        assertEquals(listOf("乙丙", "乙"), session.candidates.map { it.text })
+    }
+
+    @Test
+    fun commitConfirmFinishAndResetClearTheSelection() {
+        val lexicon = FakeLexicon(mutableMapOf("ㄅˇ" to listOf("甲")))
+        val session = session(lexicon)
+
+        session.typeReading("ㄅˇ")
+        session.setSelection(1, 1)
+        assertEquals(SessionEdit("甲", "", 0, 0), session.confirm())
+        assertEquals(0, session.selectionStart)
+
+        session.typeReading("ㄅˇ")
+        session.setSelection(1, 1)
+        assertEquals(SessionEdit("ㄅˇ", "", 0, 0), session.commitRaw())
+        assertEquals(0, session.selectionStart)
+
+        session.typeReading("ㄅˇ")
+        session.setSelection(1, 1)
+        assertEquals(SessionEdit("甲", "", 0, 0), session.finish())
+        assertEquals(0, session.selectionStart)
+
+        session.typeReading("ㄅˇ")
+        session.setSelection(1, 1)
+        session.reset()
+        assertEquals("", session.composing)
+        assertEquals(0, session.selectionStart)
+        assertEquals(0, session.selectionEnd)
+    }
+
+    @Test
+    fun invalidKeysLeaveTheSelectionAlone() {
+        val session = session(FakeLexicon())
+        session.typeReading("ㄅㄆ")
+        session.setSelection(1, 1)
+
+        assertNull(session.type("a"))
+        assertNull(session.type(""))
+        assertNull(session.type("ㄅㄧ"))
+
+        assertEquals(1, session.selectionStart)
+        assertEquals(1, session.selectionEnd)
+        assertEquals("ㄅㄆ", session.composing)
+    }
+
+    @Test
+    fun contextAndCacheUpdatesLeaveTheSelectionAlone() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf("ㄅˇ" to listOf("甲")),
+            next = mapOf("甲" to listOf("乙"))
+        )
+        val session = session(lexicon, personalized = true)
+        session.typeReading("ㄅˇ")
+        session.setSelection(1, 1)
+
+        session.invalidateCaches()
+        assertEquals(1, session.selectionStart)
+
+        session.forgetContext()
+        assertEquals(1, session.selectionStart)
+
+        session.personalized = false
+        assertEquals(1, session.selectionStart)
+        assertEquals(1, session.selectionEnd)
+    }
 }

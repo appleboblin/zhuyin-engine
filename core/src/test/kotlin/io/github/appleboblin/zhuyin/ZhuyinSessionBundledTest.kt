@@ -66,6 +66,42 @@ class ZhuyinSessionBundledTest {
         assertEquals("", session.composing)
     }
 
+    @Test
+    fun movingBackFixesTheLastToneWithTheBundledData() {
+        val session = session()
+        session.typeReading("ㄓㄜˋㄕˊ")
+        assertEquals("這時", session.candidates.first().text)
+
+        session.moveCaret(-1)
+        assertEquals(
+            SessionEdit("", "ㄓㄜˋㄕˋ", 5, 5),
+            session.type("ˋ")
+        )
+
+        assertEquals("這是", session.candidates.first().text)
+        assertEquals(SessionEdit("這是", "", 0, 0), session.confirm())
+    }
+
+    @Test
+    fun pickingTheLeadingPhraseKeepsTheRestComposingWithTheBundledData() {
+        val session = session()
+        session.typeReading("ㄓㄨㄥˉㄏㄨㄚˊㄖㄣˊ")
+        assertEquals(
+            listOf("中華人", "中華", "中"),
+            session.candidates.take(3).map { it.text }
+        )
+
+        // The full sentence is first; the leading phrase keeps 人 composing, as
+        // Dynamic's fallsBackToLongestConvertiblePhrasePrefixAndLeavesSuffix.
+        // The caret does not change which span a pick commits.
+        session.setSelection(5, 5)
+        assertEquals(SessionEdit("中華", "ㄖㄣˊ", 3, 3), session.pick(1))
+
+        assertEquals("ㄖㄣˊ", session.composing)
+        assertEquals("人", session.candidates.first().text)
+        assertEquals(SessionEdit("人", "", 0, 0), session.pick(0))
+    }
+
     private companion object {
         val sharedLexicon: BundledLexicon by lazy {
             val directory = Path.of(
