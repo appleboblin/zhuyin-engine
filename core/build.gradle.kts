@@ -1,5 +1,6 @@
 plugins {
     kotlin("jvm")
+    `java-test-fixtures`
 }
 
 java {
@@ -9,8 +10,12 @@ java {
 }
 
 dependencies {
+    // Tree API only: no compiler plugin, matching HeliBoard's dependency.
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+
     testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")
+    testFixturesImplementation("junit:junit:4.13.2")
 }
 
 tasks.test {

@@ -14,10 +14,11 @@ The engine is taken from Dynamic Zhuyin Keyboard v1.4.0.
 - Copyright: © 2026 Rainbow Sky
 - Upstream commit: `f68e9e88a9f4cd27e21344e901505997ca58afde`
 
-The ported source files are in `core/src`. Each starts with a header naming the
-Dynamic file it came from and what changed for this repository: the package,
-and loading the tables from a `ByteBuffer` or `InputStream` instead of Android
-assets. Dynamic's own notice file is kept as `data/DYNAMIC_ZHUYIN_NOTICE.md`.
+The ported source files are in `core/src` and `android/src`. Each starts with a
+header naming the Dynamic file it came from and what changed for this
+repository: the package, and loading the tables from a `ByteBuffer` or
+`InputStream` instead of Android assets. Dynamic's own notice file is kept as
+`data/DYNAMIC_ZHUYIN_NOTICE.md`.
 
 ## Dictionary data
 
