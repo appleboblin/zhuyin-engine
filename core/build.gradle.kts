@@ -12,3 +12,11 @@ dependencies {
     testImplementation(kotlin("test"))
     testImplementation("junit:junit:4.13.2")
 }
+
+tasks.test {
+    // The dictionary data lives at the repository root and is not packed into the jar.
+    systemProperty(
+        "zhuyin.data.dir",
+        rootProject.layout.projectDirectory.dir("data").asFile.absolutePath
+    )
+}
