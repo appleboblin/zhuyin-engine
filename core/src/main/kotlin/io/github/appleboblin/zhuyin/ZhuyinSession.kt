@@ -12,21 +12,29 @@
 package io.github.appleboblin.zhuyin
 
 /**
- * One typing session over the raw Zhuyin composition, ported from Dynamic
- * Zhuyin Keyboard's IME service.
+ * One typing session over the Zhuyin composition, ported from Dynamic Zhuyin
+ * Keyboard's IME service.
  *
  * Feed a Zhuyin symbol or tone mark with [type], a space with [space] and a
  * backspace with [backspace]. Each returns a [SessionEdit] when the session
  * handled the key, or `null` when the host should do its usual thing. Read
- * [composing], [candidates], [selectedIndex], [nextWords] and the selection
- * after the call.
+ * [composing], [convertedLength], [candidates], [selectedIndex], [nextWords] and
+ * the selection after the call.
  *
- * [setSelection] and [moveCaret] move the caret inside the composition without
- * changing its text; read [selectionStart] and [selectionEnd] afterwards. The
- * host translates absolute field offsets into these composition offsets. When
- * its selection leaves the composition it calls [commitRaw], applies that edit,
- * then moves; ◀ ▶ at an edge use the same path, so the session never picks a
- * candidate for a cursor move. See [SessionEdit] for the selection mapping.
+ * [composing] is the converted text followed by the reading still being typed.
+ * A pick that covers part of the reading converts it but keeps it in
+ * [composing]; [convertedLength] says how much of it is converted. The pick
+ * that leaves no reading commits all the converted text at once, and Backspace
+ * right after a partial pick undoes that pick.
+ *
+ * [setSelection] and [moveCaret] move the caret inside the unconverted reading;
+ * read [selectionStart] and [selectionEnd] afterwards. Moving into converted
+ * text undoes the picks back to that point and returns the [SessionEdit] that
+ * does it. The host translates absolute field offsets into these composition
+ * offsets. When its selection leaves the composition it calls [commitRaw],
+ * applies that edit, then moves; ◀ ▶ at an edge use the same path, so the
+ * session never picks a candidate for a cursor move. See [SessionEdit] for the
+ * selection mapping.
  *
  * The session is not thread-safe: call it from one thread, as Dynamic did on
  * the input thread. [reset] starts a new field and clears the next-word context
@@ -63,6 +71,11 @@ class ZhuyinSession(
     var learning: Boolean = false
 
     private val composingText = StringBuilder()
+    // Picks whose converted text stays in the composition until the whole
+    // reading is committed, newest last, so Backspace can undo them.
+    private val convertedText = StringBuilder()
+    private val pendingPicks = mutableListOf<PendingPick>()
+    private var lastActionWasPick = false
     // UTF-16 offsets inside the reading; -1 follows its end, as in Dynamic.
     private var composingSelectionStart = -1
     private var composingSelectionEnd = -1
@@ -72,6 +85,14 @@ class ZhuyinSession(
     private var showFinalPage: Boolean = false
     private var lastCommittedWord = ""
     private var nextWordSuggestions: List<String> = emptyList()
+
+    private data class PendingPick(
+        val reading: String,
+        val start: Int,
+        val text: String,
+        val provisional: Boolean,
+        val recordLearning: Boolean
+    )
 
     // Both caches are Dynamic's; picking a candidate clears the sorted one so
     // the pick changes the order the next time the same reading is looked up.
@@ -94,43 +115,79 @@ class ZhuyinSession(
         ): Boolean = size > CANDIDATE_CACHE_CAPACITY
     }
 
-    /** The raw Zhuyin reading, with tone marks. */
+    /** The converted text followed by the raw Zhuyin reading, with tone marks. */
     val composing: String
-        get() = composingText.toString()
+        get() = convertedText.toString() + composingText
+
+    /** How many characters at the start of [composing] are converted. */
+    val convertedLength: Int
+        get() = convertedText.length
 
     /** The selection start inside [composing], clamped and ordered. */
     val selectionStart: Int
-        get() = composingSelection().first
+        get() = composingSelectionInComposing().first
 
     /** The selection end inside [composing], clamped and ordered. */
     val selectionEnd: Int
-        get() = composingSelection().second
+        get() = composingSelectionInComposing().second
 
     /**
      * Sets the selection inside the composition, clamped to its bounds and
-     * ordered. This changes no text and does not refresh the leading
-     * candidates, which stay the same; only the first-tone state is recomputed
-     * from the prefix before the new caret.
+     * ordered. The caret stays in the unconverted reading: moving it into
+     * converted text undoes the picks back to that point and returns the edit
+     * that did it, otherwise this returns `null` and changes no text. It does
+     * not refresh the leading candidates unless picks were undone; only the
+     * first-tone state is recomputed from the prefix before the new caret.
      */
-    fun setSelection(start: Int, end: Int) {
-        val safeStart = start.coerceIn(0, composingText.length)
-        val safeEnd = end.coerceIn(0, composingText.length)
-        composingSelectionStart = minOf(safeStart, safeEnd)
-        composingSelectionEnd = maxOf(safeStart, safeEnd)
+    fun setSelection(start: Int, end: Int): SessionEdit? {
+        val total = composing.length
+        val safeStart = start.coerceIn(0, total)
+        val safeEnd = end.coerceIn(0, total)
+        var from = minOf(safeStart, safeEnd)
+        val to = maxOf(safeStart, safeEnd)
+        var changed = false
+        while (from < convertedText.length && pendingPicks.isNotEmpty()) {
+            undoLastPick()
+            changed = true
+        }
+        val previousStart =
+            if (composingSelectionStart < 0) composingText.length else composingSelectionStart
+        val previousEnd =
+            if (composingSelectionEnd < 0) composingText.length else composingSelectionEnd
+        val newTotal = composing.length
+        from = from.coerceIn(0, newTotal)
+        val clampedEnd = to.coerceIn(0, newTotal)
+        val readingStart = (from - convertedText.length).coerceIn(0, composingText.length)
+        val readingEnd = (clampedEnd - convertedText.length).coerceIn(0, composingText.length)
+        composingSelectionStart = minOf(readingStart, readingEnd)
+        composingSelectionEnd = maxOf(readingStart, readingEnd)
+        if (changed) {
+            lastActionWasPick = false
+            recomputePageFromComposing()
+            refreshCandidates(resetSelection = true)
+            return currentEdit()
+        }
+        if (readingStart != previousStart || readingEnd != previousEnd) {
+            // A user move, not the host echoing the selection of a pick.
+            lastActionWasPick = false
+        }
         recomputePageFromComposing()
+        return null
     }
 
     /**
-     * Moves the caret [steps] characters inside the composition and clamps it
-     * to the ends. A range collapses to its start for a negative step and to
-     * its end for a positive one before the remaining steps apply.
+     * Moves the caret [steps] characters inside the unconverted reading and
+     * clamps it to the composition. A range collapses to its start for a
+     * negative step and to its end for a positive one before the remaining
+     * steps apply. Moving into converted text undoes picks, like
+     * [setSelection], and returns that edit; otherwise this returns `null`.
      *
      * This never leaves the composition. At an edge the host calls [commitRaw]
      * and moves its own field caret, as Dynamic's `moveEditingCursor` does.
      */
-    fun moveCaret(steps: Int) {
-        if (steps == 0) return
-        val (start, end) = composingSelection()
+    fun moveCaret(steps: Int): SessionEdit? {
+        if (steps == 0) return null
+        val (start, end) = composingSelectionInComposing()
         val anchor = if (steps > 0) end else start
         val remaining = steps.toLong() - when {
             start == end -> 0L
@@ -138,9 +195,9 @@ class ZhuyinSession(
             else -> -1L
         }
         val target = (anchor.toLong() + remaining)
-            .coerceIn(0L, composingText.length.toLong())
+            .coerceIn(0L, composing.length.toLong())
             .toInt()
-        setSelection(target, target)
+        return setSelection(target, target)
     }
 
     /** The composition candidates, best first. Empty when nothing is composing. */
@@ -149,8 +206,8 @@ class ZhuyinSession(
             Candidate(
                 text = choice.text,
                 reading = choice.reading,
-                start = choice.start,
-                end = choice.end,
+                start = convertedText.length + choice.start,
+                end = convertedText.length + choice.end,
                 provisional = choice.isProvisional
             )
         }
@@ -161,7 +218,7 @@ class ZhuyinSession(
 
     /** Suggestions for the word just committed, shown while nothing is composing. */
     val nextWords: List<String>
-        get() = if (composingText.isEmpty()) nextWordSuggestions else emptyList()
+        get() = if (composing.isEmpty()) nextWordSuggestions else emptyList()
 
     /**
      * Types one Zhuyin symbol or tone mark. A symbol replaces the selection and
@@ -176,8 +233,9 @@ class ZhuyinSession(
             return null
         }
         if (symbol[0] in TONE_CHARS) {
-            if (composingText.isEmpty()) return null
+            if (composing.isEmpty()) return null
             correctingWordByWord = false
+            lastActionWasPick = false
             applyToneAtCaret(symbol)
             showFinalPage = false
             refreshCandidates(resetSelection = true)
@@ -188,6 +246,7 @@ class ZhuyinSession(
         composingSelectionStart = start + symbol.length
         composingSelectionEnd = composingSelectionStart
         correctingWordByWord = false
+        lastActionWasPick = false
         showFinalPage = true
         refreshCandidates(resetSelection = true)
         return currentEdit()
@@ -201,12 +260,13 @@ class ZhuyinSession(
      * host types a space and any outside-change handling starts clean.
      */
     fun space(): SessionEdit? {
-        if (composingText.isEmpty()) {
+        if (composing.isEmpty()) {
             composingSelectionStart = 0
             composingSelectionEnd = 0
             clearNextWordContext()
             return null
         }
+        lastActionWasPick = false
         if (showFinalPage) {
             applyToneAtCaret(FIRST_TONE)
             showFinalPage = false
@@ -223,7 +283,18 @@ class ZhuyinSession(
      * deletes text before the preedit. `null` with nothing composing.
      */
     fun backspace(): SessionEdit? {
-        if (composingText.isEmpty()) return null
+        if (composing.isEmpty()) return null
+        if (pendingPicks.isNotEmpty() && lastActionWasPick) {
+            undoLastPick()
+            composingSelectionStart = composingText.length
+            composingSelectionEnd = composingText.length
+            // Keep the flag so repeated Backspace undoes the older picks.
+            lastActionWasPick = true
+            recomputePageFromComposing()
+            refreshCandidates(resetSelection = true)
+            return currentEdit()
+        }
+        lastActionWasPick = false
         val (start, end) = composingSelection()
         if (start == 0 && end == 0) return currentEdit()
         val deleteStart = if (start == end) start - 1 else start
@@ -236,8 +307,10 @@ class ZhuyinSession(
     }
 
     /**
-     * Picks a composition candidate. The rest of the reading stays composing
-     * and the next candidates come word by word.
+     * Picks a composition candidate. A pick that covers only part of the
+     * reading converts it but keeps it in [composing], with [commit] empty, and
+     * the next candidates come word by word for the rest. The pick that leaves
+     * no reading commits all the converted text at once.
      *
      * An index outside [candidates] changes nothing.
      */
@@ -245,10 +318,12 @@ class ZhuyinSession(
 
     /**
      * Confirms the highlighted candidate, or commits the raw Zhuyin when there
-     * is none. `null` with nothing composing.
+     * is none. With converted text pending it commits that plus the highlighted
+     * candidate for the rest, like [finish]. `null` with nothing composing.
      */
     fun confirm(): SessionEdit? {
-        if (composingText.isEmpty()) return null
+        if (composing.isEmpty()) return null
+        if (convertedText.isNotEmpty()) return finish()
         if (selectedCandidateIndex in candidateChoices.indices) {
             return pickInternal(selectedCandidateIndex, recordLearning = true)
         }
@@ -256,24 +331,25 @@ class ZhuyinSession(
     }
 
     /**
-     * Commits the raw Zhuyin exactly as typed, never picking a candidate. The
-     * host calls this when its field selection leaves the composition; it
-     * applies the edit and then moves the field caret. `null` with nothing
-     * composing.
+     * Commits the converted text and the raw Zhuyin exactly as typed, never
+     * picking a candidate for what is still a reading. The host calls this when
+     * its field selection leaves the composition; it applies the edit and then
+     * moves the field caret. `null` with nothing composing.
      */
     fun commitRaw(): SessionEdit? {
-        if (composingText.isEmpty()) return null
+        if (composing.isEmpty()) return null
         return commitRawEdit()
     }
 
     /**
-     * Commits everything still composing, picking the highlighted candidate
-     * until nothing is left and falling back to the raw Zhuyin. The host calls
-     * this before a symbol, digit or punctuation, and with `learn = false` when
-     * the field loses focus. `null` with nothing composing.
+     * Commits everything still composing: the pending converted text, then
+     * picks the highlighted candidate until nothing is left, falling back to
+     * the raw Zhuyin. The host calls this before a symbol, digit or
+     * punctuation, and with `learn = false` when the field loses focus. `null`
+     * with nothing composing.
      */
     fun finish(learn: Boolean = true): SessionEdit? {
-        if (composingText.isEmpty()) return null
+        if (composing.isEmpty()) return null
         val commit = StringBuilder()
         while (composingText.isNotEmpty()) {
             val choice = candidateChoices.getOrNull(selectedCandidateIndex)
@@ -364,33 +440,72 @@ class ZhuyinSession(
             end = choice.end,
             candidate = choice.text
         )
+        convertedText.append(selection.committedText)
+        pendingPicks.add(
+            PendingPick(
+                reading = selection.reading,
+                start = choice.start,
+                text = selection.committedText,
+                provisional = choice.isProvisional,
+                recordLearning = recordLearning
+            )
+        )
         composingText.clear()
         composingText.append(selection.remainingText)
         composingSelectionStart = composingText.length
         composingSelectionEnd = composingText.length
-        if (recordLearning && !choice.isProvisional) {
-            wordSelected(selection.reading, selection.committedText)
-        } else {
-            // A provisional or unrecorded commit is not a context word, so the
-            // word before it must not suggest continuations across it.
-            clearNextWordContext()
-        }
+        if (composingText.isEmpty()) return commitPending()
         // Picking part of the reading means the sentence was wrong: offer the
         // rest word by word instead of as another sentence.
-        correctingWordByWord = selection.remainingText.isNotEmpty()
+        correctingWordByWord = true
+        lastActionWasPick = true
         recomputePageFromComposing()
         refreshCandidates(resetSelection = true)
-        if (composingText.isEmpty()) showNextWordSuggestions()
-        return currentEdit(selection.committedText)
+        return currentEdit()
+    }
+
+    private fun commitPending(): SessionEdit {
+        val commit = convertedText.toString()
+        val picks = pendingPicks.toList()
+        resetToInitial()
+        recordPicks(picks)
+        showNextWordSuggestions()
+        return currentEdit(commit)
     }
 
     private fun commitRawEdit(): SessionEdit {
         val raw = composingText.toString()
+        val commit = convertedText.toString() + raw
+        val picks = pendingPicks.toList()
         resetToInitial()
+        recordPicks(picks)
         // Raw Zhuyin is not a recorded word, so it cannot anchor a continuation.
-        clearNextWordContext()
+        if (raw.isNotEmpty()) clearNextWordContext()
         showNextWordSuggestions()
-        return currentEdit(raw)
+        return currentEdit(commit)
+    }
+
+    /**
+     * Records the picks together, in the order they were made, only once the
+     * composition is committed. An undone pick is no longer in the list.
+     */
+    private fun recordPicks(picks: List<PendingPick>) {
+        for (pick in picks) {
+            if (pick.recordLearning && !pick.provisional) {
+                wordSelected(pick.reading, pick.text)
+            } else {
+                // A provisional or unrecorded commit is not a context word, so
+                // the word before it must not suggest continuations across it.
+                clearNextWordContext()
+            }
+        }
+    }
+
+    private fun undoLastPick() {
+        val pick = pendingPicks.removeAt(pendingPicks.lastIndex)
+        convertedText.delete(convertedText.length - pick.text.length, convertedText.length)
+        composingText.insert(pick.start.coerceIn(0, composingText.length), pick.reading)
+        correctingWordByWord = convertedText.isNotEmpty()
     }
 
     private fun refreshCandidates(resetSelection: Boolean) {
@@ -592,6 +707,9 @@ class ZhuyinSession(
 
     private fun resetToInitial() {
         correctingWordByWord = false
+        convertedText.clear()
+        pendingPicks.clear()
+        lastActionWasPick = false
         composingText.clear()
         composingSelectionStart = 0
         composingSelectionEnd = 0
@@ -662,9 +780,15 @@ class ZhuyinSession(
         return minOf(start, end) to maxOf(start, end)
     }
 
-    private fun currentEdit(commit: String = ""): SessionEdit {
+    private fun composingSelectionInComposing(): Pair<Int, Int> {
         val (start, end) = composingSelection()
-        return SessionEdit(commit, composingText.toString(), start, end)
+        val offset = convertedText.length
+        return offset + start to offset + end
+    }
+
+    private fun currentEdit(commit: String = ""): SessionEdit {
+        val (start, end) = composingSelectionInComposing()
+        return SessionEdit(commit, composing, start, end, convertedText.length)
     }
 
     private fun Int.floorMod(modulus: Int): Int =

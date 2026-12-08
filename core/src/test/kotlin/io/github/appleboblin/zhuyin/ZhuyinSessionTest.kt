@@ -84,6 +84,12 @@ class ZhuyinSessionTest {
         }
     }
 
+    private fun ZhuyinSession.pickText(text: String): SessionEdit {
+        val index = candidates.indexOfFirst { it.text == text }
+        assertTrue("no candidate '$text' in ${candidates.map { it.text }}", index >= 0)
+        return pick(index)
+    }
+
     @Test
     fun typesSymbolsAndShowsCandidatesForTheReading() {
         val lexicon = FakeLexicon(mutableMapOf("ㄋㄧˇ" to listOf("你", "妳")))
@@ -230,7 +236,7 @@ class ZhuyinSessionTest {
     }
 
     @Test
-    fun pickCommitsTheCandidateAndKeepsTheRemainingReading() {
+    fun partialPickKeepsTheConvertedTextUntilTheRemainingReadingIsPicked() {
         val lexicon = FakeLexicon(
             mutableMapOf(
                 "ㄋㄧˇ" to listOf("你"),
@@ -241,11 +247,191 @@ class ZhuyinSessionTest {
         session.typeReading("ㄋㄧˇㄐㄧ")
         assertEquals(listOf("你"), session.candidates.map { it.text })
 
-        assertEquals(SessionEdit("你", "ㄐㄧ"), session.pick(0))
+        assertEquals(SessionEdit("", "你ㄐㄧ", 3, 3, 1), session.pick(0))
 
-        assertEquals("ㄐㄧ", session.composing)
+        assertEquals("你ㄐㄧ", session.composing)
+        assertEquals(1, session.convertedLength)
         assertEquals(listOf("機"), session.candidates.map { it.text })
-        assertEquals(SessionEdit("機", ""), session.pick(0))
+        assertEquals(SessionEdit("你機", ""), session.pick(0))
+        assertEquals("", session.composing)
+    }
+
+    @Test
+    fun partialPickThenTheLastPickCommitsEverythingOnce() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄓㄜˋ" to listOf("這"),
+                "ㄕˋ" to listOf("是")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄓㄜˋㄕˋ")
+
+        val first = session.pickText("這")
+        assertEquals("", first.commit)
+        assertEquals("這ㄕˋ", first.composing)
+        assertEquals(1, first.convertedLength)
+        assertEquals("這ㄕˋ", session.composing)
+        assertEquals(1, session.convertedLength)
+        assertEquals(listOf("是"), session.candidates.map { it.text })
+        assertEquals(1, session.candidates.single().start)
+        assertEquals(3, session.candidates.single().end)
+
+        assertEquals(SessionEdit("這是", "", 0, 0), session.pickText("是"))
+        assertEquals("", session.composing)
+        assertEquals(0, session.convertedLength)
+        assertEquals(-1, session.selectedIndex)
+    }
+
+    @Test
+    fun backspaceUndoesPartialPicksNewestFirstThenDeletesSymbols() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄓㄜˋ" to listOf("這"),
+                "ㄕˋ" to listOf("是"),
+                "ㄇㄚˋ" to listOf("嗎")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄓㄜˋㄕˋㄇㄚˋ")
+
+        assertEquals("", session.pickText("這").commit)
+        assertEquals("", session.pickText("是").commit)
+        assertEquals("這是ㄇㄚˋ", session.composing)
+        assertEquals(2, session.convertedLength)
+
+        val undoShi = session.backspace()
+        assertEquals("", undoShi?.commit)
+        assertEquals("這ㄕˋㄇㄚˋ", undoShi?.composing)
+        assertEquals(1, undoShi?.convertedLength)
+        assertEquals("這ㄕˋㄇㄚˋ", session.composing)
+
+        val undoZhe = session.backspace()
+        assertEquals("", undoZhe?.commit)
+        assertEquals("ㄓㄜˋㄕˋㄇㄚˋ", undoZhe?.composing)
+        assertEquals(0, undoZhe?.convertedLength)
+        assertEquals("ㄓㄜˋㄕˋㄇㄚˋ", session.composing)
+
+        assertEquals(SessionEdit("", "ㄓㄜˋㄕˋㄇㄚ", 7, 7), session.backspace())
+        assertEquals("ㄓㄜˋㄕˋㄇㄚ", session.composing)
+        assertEquals(SessionEdit("", "ㄓㄜˋㄕˋㄇ", 6, 6), session.backspace())
+        assertEquals("ㄓㄜˋㄕˋㄇ", session.composing)
+    }
+
+    @Test
+    fun confirmCommitsPendingConvertedTextWithTheRest() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄓㄜˋ" to listOf("這"),
+                "ㄕˋ" to listOf("是")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄓㄜˋㄕˋ")
+        assertEquals("", session.pickText("這").commit)
+
+        assertEquals(SessionEdit("這是", "", 0, 0), session.confirm())
+        assertEquals("", session.composing)
+    }
+
+    @Test
+    fun finishCommitsPendingConvertedTextWithTheRest() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄓㄜˋ" to listOf("這"),
+                "ㄕˋ" to listOf("是")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄓㄜˋㄕˋ")
+        assertEquals("", session.pickText("這").commit)
+
+        assertEquals(SessionEdit("這是", "", 0, 0), session.finish())
+        assertEquals("", session.composing)
+    }
+
+    @Test
+    fun commitRawCommitsPendingConvertedTextAndTheRawRest() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄓㄜˋ" to listOf("這"),
+                "ㄕˋ" to listOf("是")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄓㄜˋㄕˋ")
+        assertEquals("", session.pickText("這").commit)
+
+        assertEquals(SessionEdit("這ㄕˋ", "", 0, 0), session.commitRaw())
+        assertEquals("", session.composing)
+    }
+
+    @Test
+    fun partialPicksLearnOnlyWhenTheLastPickCommits() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄓㄜˋ" to listOf("這"),
+                "ㄕˋ" to listOf("是"),
+                "ㄇㄚˋ" to listOf("嗎")
+            )
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄓㄜˋㄕˋㄇㄚˋ")
+
+        assertEquals("", session.pickText("這").commit)
+        assertEquals(0, store.learningEntryCount())
+        assertEquals("", session.pickText("是").commit)
+        assertEquals(0, store.learningEntryCount())
+
+        assertEquals(SessionEdit("這是嗎", "", 0, 0), session.pickText("嗎"))
+
+        val learned = store.getLearning().associate { it.reading to it.word }
+        assertEquals("這", learned["ㄓㄜˋ"])
+        assertEquals("是", learned["ㄕˋ"])
+        assertEquals("嗎", learned["ㄇㄚˋ"])
+        assertEquals("是", learned["@next:這"])
+        assertEquals("嗎", learned["@next:是"])
+    }
+
+    @Test
+    fun anUndonePartialPickIsNotLearned() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄓㄜˋ" to listOf("這"),
+                "ㄕˋ" to listOf("是")
+            )
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄓㄜˋㄕˋ")
+
+        assertEquals("", session.pickText("這").commit)
+        assertEquals(0, store.learningEntryCount())
+
+        val undo = session.backspace()
+        assertEquals("", undo?.commit)
+        assertEquals("ㄓㄜˋㄕˋ", undo?.composing)
+        assertEquals(0, store.learningEntryCount())
+
+        assertEquals(SessionEdit("ㄓㄜˋㄕˋ", "", 0, 0), session.commitRaw())
+        assertEquals(0, store.learningEntryCount())
+    }
+
+    @Test
+    fun aFullPickStillCommitsAtOnceAndKeepsTheNextWords() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf("ㄋㄧˇ" to listOf("你")),
+            next = mapOf("你" to listOf("好"))
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄋㄧˇ")
+
+        assertEquals(SessionEdit("你", "", 0, 0), session.pick(0))
+        assertEquals("", session.composing)
+        assertEquals(0, session.convertedLength)
+        assertEquals("好", session.nextWords.first())
     }
 
     @Test
@@ -722,7 +908,7 @@ class ZhuyinSessionTest {
         session.typeReading("ㄅㄧˇㄆㄛˋㄇㄛ")
         assertEquals(listOf("甲乙丙", "甲"), session.candidates.map { it.text })
 
-        assertEquals(SessionEdit("甲", "ㄆㄛˋㄇㄛ"), session.pick(1))
+        assertEquals(SessionEdit("", "甲ㄆㄛˋㄇㄛ", 6, 6, 1), session.pick(1))
         // Word-by-word correction offers the next word, not another sentence.
         assertEquals(listOf("乙"), session.candidates.map { it.text })
         assertFalse(session.candidates[0].provisional)
@@ -730,7 +916,8 @@ class ZhuyinSessionTest {
         // Any key ends word-by-word correction, and backspace keeps it ended.
         session.type("ㄅ")
         session.backspace()
-        assertEquals("ㄆㄛˋㄇㄛ", session.composing)
+        assertEquals("甲ㄆㄛˋㄇㄛ", session.composing)
+        assertEquals(1, session.convertedLength)
         assertEquals(listOf("乙丙", "乙"), session.candidates.map { it.text })
         assertTrue(session.candidates[0].provisional)
     }
@@ -1097,7 +1284,7 @@ class ZhuyinSessionTest {
     }
 
     @Test
-    fun pickWithTheCaretInTheMiddleCommitsTheLeadingCandidate() {
+    fun pickWithTheCaretInTheMiddleKeepsTheLeadingCandidateConverted() {
         val lexicon = FakeLexicon(
             mutableMapOf(
                 "ㄋㄧˇ" to listOf("你"),
@@ -1110,10 +1297,80 @@ class ZhuyinSessionTest {
 
         session.setSelection(1, 2)
 
-        assertEquals(SessionEdit("你", "ㄐㄧ", 2, 2), session.pick(0))
-        assertEquals(2, session.selectionStart)
-        assertEquals(2, session.selectionEnd)
+        assertEquals(SessionEdit("", "你ㄐㄧ", 3, 3, 1), session.pick(0))
+        assertEquals(3, session.selectionStart)
+        assertEquals(3, session.selectionEnd)
+        assertEquals(1, session.convertedLength)
         assertEquals(listOf("機"), session.candidates.map { it.text })
+    }
+
+    @Test
+    fun movingTheCaretIntoConvertedTextUndoesPicksBackToIt() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄓㄜˋ" to listOf("這"),
+                "ㄕˋ" to listOf("是"),
+                "ㄇㄚˋ" to listOf("嗎")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄓㄜˋㄕˋㄇㄚˋ")
+        assertEquals("", session.pickText("這").commit)
+        assertEquals("", session.pickText("是").commit)
+        assertEquals("這是ㄇㄚˋ", session.composing)
+        assertEquals(2, session.convertedLength)
+
+        // Inside the reading, or at its start, the caret moves without undo.
+        assertNull(session.setSelection(3, 3))
+        assertEquals("這是ㄇㄚˋ", session.composing)
+        assertEquals(2, session.convertedLength)
+        assertNull(session.setSelection(2, 2))
+        assertEquals("這是ㄇㄚˋ", session.composing)
+        assertEquals(2, session.convertedLength)
+
+        // Moving into converted text undoes the newest pick first.
+        assertEquals(
+            SessionEdit("", "這ㄕˋㄇㄚˋ", 1, 1, 1),
+            session.setSelection(1, 1)
+        )
+        assertEquals("這ㄕˋㄇㄚˋ", session.composing)
+        assertEquals(1, session.convertedLength)
+        assertEquals(1, session.selectionStart)
+
+        assertEquals(
+            SessionEdit("", "ㄓㄜˋㄕˋㄇㄚˋ", 0, 0, 0),
+            session.setSelection(0, 0)
+        )
+        assertEquals("ㄓㄜˋㄕˋㄇㄚˋ", session.composing)
+        assertEquals(0, session.convertedLength)
+        assertEquals(0, session.selectionStart)
+    }
+
+    @Test
+    fun movingTheCaretIntoConvertedTextWithMoveCaretUndoesThePick() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄓㄜˋ" to listOf("這"),
+                "ㄕˋ" to listOf("是")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄓㄜˋㄕˋ")
+        assertEquals("", session.pickText("這").commit)
+        assertEquals(3, session.selectionStart)
+
+        // Two steps inside the reading, then one more undoes the pick.
+        assertNull(session.moveCaret(-1))
+        assertEquals(2, session.selectionStart)
+        assertNull(session.moveCaret(-1))
+        assertEquals(1, session.selectionStart)
+        assertEquals(
+            SessionEdit("", "ㄓㄜˋㄕˋ", 0, 0, 0),
+            session.moveCaret(-1)
+        )
+        assertEquals("ㄓㄜˋㄕˋ", session.composing)
+        assertEquals(0, session.convertedLength)
+        assertEquals(0, session.selectionStart)
     }
 
     @Test
@@ -1133,7 +1390,7 @@ class ZhuyinSessionTest {
         session.typeReading("ㄅㄧˇㄆㄛˋㄇㄛ")
         assertEquals(listOf("甲乙丙", "甲"), session.candidates.map { it.text })
 
-        assertEquals(SessionEdit("甲", "ㄆㄛˋㄇㄛ", 5, 5), session.pick(1))
+        assertEquals(SessionEdit("", "甲ㄆㄛˋㄇㄛ", 6, 6, 1), session.pick(1))
         assertEquals(listOf("乙"), session.candidates.map { it.text })
 
         session.setSelection(2, 2)
@@ -1142,12 +1399,12 @@ class ZhuyinSessionTest {
         session.moveCaret(-1)
         assertEquals(listOf("乙"), session.candidates.map { it.text })
 
-        session.setSelection(5, 5)
-        assertEquals(SessionEdit("", "ㄆㄛˋㄇ", 4, 4), session.backspace())
+        session.setSelection(6, 6)
+        assertEquals(SessionEdit("", "甲ㄆㄛˋㄇ", 5, 5, 1), session.backspace())
         assertEquals(listOf("乙"), session.candidates.map { it.text })
 
         session.type("ㄛ")
-        assertEquals("ㄆㄛˋㄇㄛ", session.composing)
+        assertEquals("甲ㄆㄛˋㄇㄛ", session.composing)
         assertEquals(listOf("乙丙", "乙"), session.candidates.map { it.text })
     }
 
