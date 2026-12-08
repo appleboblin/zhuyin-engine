@@ -693,7 +693,7 @@ class ZhuyinSessionTest {
         store.addEntry("ㄋㄧˇ", "妳")
         session.typeReading("ㄋㄧˇ")
 
-        assertTrue(session.candidates.any { it.text == "妳" })
+        assertEquals(listOf("妳", "你"), session.candidates.map { it.text })
     }
 
     @Test
