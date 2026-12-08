@@ -18,11 +18,11 @@
       };
 
       # Keep these in sync with android/build.gradle.kts:
-      #   compileSdk 35
-      #   build tools 35.0.0
+      #   compileSdk 37
+      #   build tools 36.0.0 (AGP 9.1.1's default)
       androidComposition = pkgs.androidenv.composeAndroidPackages {
-        platformVersions = [ "35" ];
-        buildToolsVersions = [ "35.0.0" ];
+        platformVersions = [ "37" ];
+        buildToolsVersions = [ "36.0.0" ];
         includeEmulator = false;
         includeSystemImages = false;
         includeSources = false;
