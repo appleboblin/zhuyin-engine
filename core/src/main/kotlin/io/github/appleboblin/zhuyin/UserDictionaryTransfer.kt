@@ -67,32 +67,42 @@ object UserDictionaryTransfer {
         writer.flush()
     }
 
-    fun import(store: UserDictionaryStore, input: InputStream): DictionaryImportResult {
+    fun import(
+        store: UserDictionaryStore,
+        input: InputStream,
+        clock: () -> Long = System::currentTimeMillis
+    ): DictionaryImportResult {
         val text = readBoundedUtf8(input)
-        return importNormalized(store, text)
+        return importNormalized(store, text, clock)
     }
 
-    fun importText(store: UserDictionaryStore, text: String): DictionaryImportResult {
+    fun importText(
+        store: UserDictionaryStore,
+        text: String,
+        clock: () -> Long = System::currentTimeMillis
+    ): DictionaryImportResult {
         UserDictionaryImportPolicy.requireValidTextSize(text)
-        return importNormalized(store, text)
+        return importNormalized(store, text, clock)
     }
 
     private fun importNormalized(
         store: UserDictionaryStore,
-        text: String
+        text: String,
+        clock: () -> Long
     ): DictionaryImportResult {
         val trimmed = UserDictionaryImportPolicy.normalizeForImport(text)
         if (trimmed.isEmpty()) return DictionaryImportResult(entries = 0, learning = 0)
         return if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-            importJson(store, trimmed)
+            importJson(store, trimmed, clock)
         } else {
-            importTextLines(store, trimmed)
+            importTextLines(store, trimmed, clock)
         }
     }
 
     private fun importJson(
         store: UserDictionaryStore,
-        text: String
+        text: String,
+        clock: () -> Long
     ): DictionaryImportResult {
         val root = Json.parseToJsonElement(text)
         val entries: JsonArray
@@ -110,7 +120,7 @@ object UserDictionaryTransfer {
         }
         UserDictionaryImportPolicy.requireValidRecordCount(entries.size, learning.size)
 
-        val now = System.currentTimeMillis()
+        val now = clock()
         val importedEntries = buildList {
             entries.forEach { element ->
                 val obj = element as? JsonObject ?: return@forEach
@@ -161,9 +171,10 @@ object UserDictionaryTransfer {
 
     private fun importTextLines(
         store: UserDictionaryStore,
-        text: String
+        text: String,
+        clock: () -> Long
     ): DictionaryImportResult {
-        val now = System.currentTimeMillis()
+        val now = clock()
         val importedEntries = buildList {
             text.lineSequence().forEach { line ->
                 val cleanLine = line.trim()

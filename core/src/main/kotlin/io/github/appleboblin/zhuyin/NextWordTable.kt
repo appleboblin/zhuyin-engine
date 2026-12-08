@@ -36,6 +36,11 @@ internal object NextWordTable {
         return lookup(loaded, previous)
     }
 
+    /** Loads the table on the calling thread, for tests and the benchmark that need it now. */
+    fun loadNow(openInput: () -> InputStream) {
+        load(openInput)
+    }
+
     internal fun lookup(table: Map<String, List<String>>, previous: String): List<String> {
         val results = LinkedHashSet<String>()
         for (size in minOf(previous.length, 3) downTo 1) {

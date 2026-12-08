@@ -1,0 +1,591 @@
+/*
+ * Based on IOSZhuyinIME.kt from Dynamic Zhuyin Keyboard v1.4.0
+ * (commit f68e9e88a9f4cd27e21344e901505997ca58afde), © 2026 Rainbow Sky,
+ * Apache License 2.0. Changed for zhuyin-engine: the typing state and rules
+ * move out of the IME service into ZhuyinSession. Each call updates the session
+ * and returns the text to commit instead of writing to an InputConnection.
+ * Dynamic's editor tracking, reranker, candidate pages and expansion, haptics,
+ * clipboard and keyboard modes are left out; mid-sentence editing is not
+ * ported yet, so the caret is always at the end of the composition.
+ */
+
+package io.github.appleboblin.zhuyin
+
+/**
+ * One typing session at the end of the composition, ported from Dynamic
+ * Zhuyin Keyboard's IME service.
+ *
+ * Feed a Zhuyin symbol or tone mark with [type], a space with [space] and a
+ * backspace with [backspace]. Each returns a [SessionEdit] when the session
+ * handled the key, or `null` when the host should do its usual thing. Read
+ * [composing], [candidates], [selectedIndex] and [nextWords] after the call.
+ *
+ * The session is not thread-safe: call it from one thread, as Dynamic did on
+ * the input thread. [reset] starts a new field; [forgetContext] tells it that
+ * something outside moved the text or cursor.
+ */
+class ZhuyinSession(
+    private val lexicon: ZhuyinLexicon,
+    private val store: UserDictionaryStore?,
+    /** Called when the store fails; the session then behaves as if it were empty. */
+    private val onError: (Throwable) -> Unit = {}
+) {
+
+    /**
+     * False in password and incognito fields. While off, the user's own words,
+     * learning and next-word suggestions are neither read nor written.
+     * Changing it clears the context so nothing learned in another field leaks
+     * into this one.
+     */
+    var personalized: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            sortedCandidateCache.clear()
+            userCandidateCache.clear()
+            lastCommittedWord = ""
+            nextWordSuggestions = emptyList()
+            if (composingText.isNotEmpty()) refreshCandidates(resetSelection = false)
+        }
+
+    /** The host's learning switch. Off means picks are not recorded and not learned. */
+    var learning: Boolean = false
+
+    private val composingText = StringBuilder()
+    private var correctingWordByWord = false
+    private var candidateChoices: List<CandidateChoice> = emptyList()
+    private var selectedCandidateIndex: Int = -1
+    private var showFinalPage: Boolean = false
+    private var lastCommittedWord = ""
+    private var nextWordSuggestions: List<String> = emptyList()
+
+    // Both caches are Dynamic's; picking a candidate clears the sorted one so
+    // the pick changes the order the next time the same reading is looked up.
+    private val sortedCandidateCache = object : LinkedHashMap<String, List<String>>(
+        CANDIDATE_CACHE_CAPACITY,
+        0.75f,
+        true
+    ) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, List<String>>?
+        ): Boolean = size > CANDIDATE_CACHE_CAPACITY
+    }
+    private val userCandidateCache = object : LinkedHashMap<String, List<String>>(
+        CANDIDATE_CACHE_CAPACITY,
+        0.75f,
+        true
+    ) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, List<String>>?
+        ): Boolean = size > CANDIDATE_CACHE_CAPACITY
+    }
+
+    /** The raw Zhuyin reading, with tone marks. */
+    val composing: String
+        get() = composingText.toString()
+
+    /** The composition candidates, best first. Empty when nothing is composing. */
+    val candidates: List<Candidate>
+        get() = candidateChoices.map { choice ->
+            Candidate(
+                text = choice.text,
+                reading = choice.reading,
+                start = choice.start,
+                end = choice.end,
+                provisional = choice.isProvisional
+            )
+        }
+
+    /** The highlighted candidate, or -1 when there are none. */
+    val selectedIndex: Int
+        get() = selectedCandidateIndex
+
+    /** Suggestions for the word just committed, shown while nothing is composing. */
+    val nextWords: List<String>
+        get() = if (composingText.isEmpty()) nextWordSuggestions else emptyList()
+
+    /**
+     * Types one Zhuyin symbol or tone mark. A tone mark applies to the syllable
+     * before the caret and replaces a tone it already has.
+     *
+     * Returns `null` for anything that is not a Zhuyin symbol or tone mark, and
+     * for a tone mark while nothing is composing, which Dynamic ignores.
+     */
+    fun type(symbol: String): SessionEdit? {
+        if (symbol.length != 1 || (symbol[0] !in ZHUYIN_SYMBOLS && symbol[0] !in TONE_CHARS)) {
+            return null
+        }
+        if (symbol[0] in TONE_CHARS) {
+            if (composingText.isEmpty()) return null
+            correctingWordByWord = false
+            applyToneAtCaret(symbol)
+            showFinalPage = false
+            refreshCandidates(resetSelection = true)
+            return currentEdit()
+        }
+        correctingWordByWord = false
+        composingText.append(symbol)
+        showFinalPage = true
+        refreshCandidates(resetSelection = true)
+        return currentEdit()
+    }
+
+    /**
+     * First tone while the syllable before the caret has none, otherwise the
+     * next candidate, wrapping round. With nothing composing it clears the last
+     * committed word and returns `null`, so the host types a space and any
+     * outside-change handling starts clean.
+     */
+    fun space(): SessionEdit? {
+        if (composingText.isEmpty()) {
+            lastCommittedWord = ""
+            nextWordSuggestions = emptyList()
+            return null
+        }
+        if (showFinalPage) {
+            applyToneAtCaret(FIRST_TONE)
+            showFinalPage = false
+            refreshCandidates(resetSelection = true)
+        } else {
+            cycleCandidate()
+        }
+        return currentEdit()
+    }
+
+    /** Deletes the character before the caret. `null` with nothing composing. */
+    fun backspace(): SessionEdit? {
+        if (composingText.isEmpty()) return null
+        composingText.deleteCharAt(composingText.length - 1)
+        recomputePageFromComposing()
+        refreshCandidates(resetSelection = true)
+        return currentEdit()
+    }
+
+    /**
+     * Picks a composition candidate. The rest of the reading stays composing
+     * and the next candidates come word by word.
+     *
+     * An index outside [candidates] changes nothing.
+     */
+    fun pick(index: Int): SessionEdit = pickInternal(index, recordLearning = true)
+
+    /**
+     * Confirms the highlighted candidate, or commits the raw Zhuyin when there
+     * is none. `null` with nothing composing.
+     */
+    fun confirm(): SessionEdit? {
+        if (composingText.isEmpty()) return null
+        if (selectedCandidateIndex in candidateChoices.indices) {
+            return pickInternal(selectedCandidateIndex, recordLearning = true)
+        }
+        return commitRaw()
+    }
+
+    /** Commits the raw Zhuyin exactly as typed. `null` with nothing composing. */
+    fun commitRaw(): SessionEdit? {
+        if (composingText.isEmpty()) return null
+        return commitRawEdit()
+    }
+
+    /**
+     * Commits everything still composing, picking the highlighted candidate
+     * until nothing is left and falling back to the raw Zhuyin. The host calls
+     * this before a symbol, digit or punctuation, and with `learn = false` when
+     * the field loses focus. `null` with nothing composing.
+     */
+    fun finish(learn: Boolean = true): SessionEdit? {
+        if (composingText.isEmpty()) return null
+        val commit = StringBuilder()
+        while (composingText.isNotEmpty()) {
+            val choice = candidateChoices.getOrNull(selectedCandidateIndex)
+            if (choice != null && !choice.isProvisional) {
+                val previousLength = composingText.length
+                val edit = pickInternal(selectedCandidateIndex, recordLearning = learn)
+                commit.append(edit.commit)
+                if (composingText.length >= previousLength) {
+                    // Cannot happen with a real candidate span, but never loop.
+                    commit.append(commitRawEdit().commit)
+                }
+                continue
+            }
+            commit.append(commitRawEdit().commit)
+        }
+        return SessionEdit(commit.toString(), "")
+    }
+
+    /**
+     * Picks one of [nextWords]. Punctuation ends the context; another word
+     * becomes the context for the next suggestions. An index outside
+     * [nextWords] changes nothing.
+     */
+    fun pickNextWord(index: Int): SessionEdit {
+        val word = nextWords.getOrNull(index) ?: return currentEdit()
+        if (word in NextWordSuggestions.PUNCTUATION_FALLBACK) {
+            lastCommittedWord = ""
+        } else if (personalized) {
+            val current = store
+            if (learning && current != null) {
+                try {
+                    learnContinuation(word, current)
+                } catch (error: Throwable) {
+                    onError(error)
+                }
+            }
+            lastCommittedWord = word
+        } else {
+            lastCommittedWord = ""
+        }
+        showNextWordSuggestions()
+        return SessionEdit(word, "")
+    }
+
+    /**
+     * The text around the cursor changed outside the session, so the last
+     * committed word is no longer adjacent and no continuation is learned
+     * across the change. The displayed next words go with it.
+     */
+    fun forgetContext() {
+        lastCommittedWord = ""
+        nextWordSuggestions = emptyList()
+    }
+
+    /** The word list or learning changed elsewhere; refresh what is shown. */
+    fun invalidateCaches() {
+        sortedCandidateCache.clear()
+        userCandidateCache.clear()
+        if (composingText.isNotEmpty()) {
+            refreshCandidates(resetSelection = false)
+        } else if (lastCommittedWord.isNotEmpty()) {
+            showNextWordSuggestions()
+        }
+    }
+
+    /** Drops the composition and its candidates. The context stays until [forgetContext]. */
+    fun reset() {
+        resetToInitial()
+    }
+
+    private fun pickInternal(index: Int, recordLearning: Boolean): SessionEdit {
+        val choice = candidateChoices.getOrNull(index) ?: return currentEdit()
+        val selection = CompositionEditing.candidateSelection(
+            raw = composingText.toString(),
+            start = choice.start,
+            end = choice.end,
+            candidate = choice.text
+        )
+        composingText.clear()
+        composingText.append(selection.remainingText)
+        if (recordLearning && !choice.isProvisional) {
+            wordSelected(selection.reading, selection.committedText)
+        }
+        // Picking part of the reading means the sentence was wrong: offer the
+        // rest word by word instead of as another sentence.
+        correctingWordByWord = selection.remainingText.isNotEmpty()
+        recomputePageFromComposing()
+        refreshCandidates(resetSelection = true)
+        if (composingText.isEmpty()) showNextWordSuggestions()
+        return SessionEdit(selection.committedText, composingText.toString())
+    }
+
+    private fun commitRawEdit(): SessionEdit {
+        val raw = composingText.toString()
+        resetToInitial()
+        showNextWordSuggestions()
+        return SessionEdit(raw, "")
+    }
+
+    private fun refreshCandidates(resetSelection: Boolean) {
+        val raw = composingText.toString()
+        if (raw.isEmpty()) {
+            candidateChoices = emptyList()
+            selectedCandidateIndex = -1
+            nextWordSuggestions = emptyList()
+            return
+        }
+        val match = ZhuyinComposition.resolveLeadingCandidates(
+            raw = raw,
+            segments = splitSegments(raw),
+            preferredPrefixCandidatesForReading = ::userCandidatesForKey,
+            prefixCandidatesForReading = ::prefixCandidatesForKey,
+            wordByWord = correctingWordByWord,
+            candidatesForReading = ::getSortedCandidates
+        )
+        candidateChoices = match?.choices.orEmpty()
+        selectedCandidateIndex = when {
+            candidateChoices.isEmpty() -> -1
+            resetSelection || selectedCandidateIndex !in candidateChoices.indices -> 0
+            else -> selectedCandidateIndex
+        }
+    }
+
+    private fun getSortedCandidates(raw: String): List<String> {
+        sortedCandidateCache[raw]?.let { return it }
+        val dictionaryCandidates = candidatesForKey(raw)
+        if (!personalized) {
+            sortedCandidateCache[raw] = dictionaryCandidates
+            return dictionaryCandidates
+        }
+
+        val userCandidates = userCandidatesForKey(raw)
+        val lookupReadings = lookupVariants(raw)
+        val learnedCounts = storeOrDefault<Map<String, Int>>(emptyMap()) {
+            it.getLearningCounts(lookupReadings)
+        }
+        val learnedCandidates = storeOrDefault<List<String>>(emptyList()) {
+            it.getLearnedCandidates(lookupReadings)
+        }
+        if (dictionaryCandidates.isEmpty() &&
+            userCandidates.isEmpty() &&
+            learnedCandidates.isEmpty()
+        ) {
+            sortedCandidateCache[raw] = emptyList()
+            return emptyList()
+        }
+        return CandidateRanking.order(
+            manualCandidates = userCandidates,
+            dictionaryCandidates = dictionaryCandidates,
+            learnedCounts = learnedCounts,
+            learnedCandidates = learnedCandidates
+        ).also {
+            sortedCandidateCache[raw] = it
+        }
+    }
+
+    private fun userCandidatesForKey(raw: String): List<String> {
+        if (!personalized || store == null) return emptyList()
+        userCandidateCache[raw]?.let { return it }
+        val candidates = storeOrDefault<List<String>>(emptyList()) {
+            it.getCandidates(lookupVariants(raw))
+        }
+        userCandidateCache[raw] = candidates
+        return candidates
+    }
+
+    private fun candidatesForKey(raw: String): List<String> {
+        val merged = mutableListOf<String>()
+        for (key in lookupVariants(raw)) {
+            lexicon.candidates(key)?.forEach { candidate ->
+                if (candidate !in merged) merged.add(candidate)
+            }
+        }
+        // A single syllable typed with a tone no character has (ㄖㄢˋ) still
+        // offers its other tones, so one slip does not empty the whole sentence.
+        if (merged.isEmpty() && splitSegments(raw).size == 1) {
+            lexicon.candidates(stripTones(raw))?.let(merged::addAll)
+        }
+        promoteNeutralToneParticles(raw, merged)
+        return merged
+    }
+
+    /**
+     * Particles such as 嗎, 個, 的, 了 are often typed with whatever tone is
+     * nearest (ㄇㄚˋ, ㄍㄜˊ). For a single toned syllable, move its two most
+     * common neutral-tone characters up to the third and fourth slots so they
+     * are on screen.
+     */
+    private fun promoteNeutralToneParticles(raw: String, merged: MutableList<String>) {
+        val segments = splitSegments(raw)
+        if (segments.size != 1 || !raw.endsWith(segments[0].text)) return
+        val mark = raw.lastOrNull()
+        if (mark == null || mark !in TONE_CHARS || mark == NEUTRAL_TONE_CHAR) return
+        val base = raw.dropLast(1)
+        val particles = (
+            COMMON_PARTICLES[base].orEmpty() +
+                lexicon.candidates("$base$NEUTRAL_TONE_CHAR").orEmpty()
+            )
+            .filter { it.codePointCount(0, it.length) == 1 }
+            .distinct()
+            .take(NEUTRAL_PARTICLES)
+        if (particles.isEmpty() || merged.isEmpty()) return
+        var slot = minOf(NEUTRAL_PARTICLE_SLOT, merged.size)
+        for (particle in particles) {
+            val existing = merged.indexOf(particle)
+            if (existing in 0 until slot) continue
+            if (existing >= 0) merged.removeAt(existing)
+            merged.add(minOf(slot, merged.size), particle)
+            slot++
+        }
+    }
+
+    private fun prefixCandidatesForKey(raw: String): List<String> =
+        lexicon.prefixCandidates(raw, PREFIX_CANDIDATE_LIMIT)
+
+    private fun splitSegments(text: String): List<ZhuyinSegment> =
+        ZhuyinComposition.splitSegments(text, ::isKnownUntonedSyllable)
+
+    private fun isKnownUntonedSyllable(value: String): Boolean =
+        value in STANDALONE_FINALS || lexicon.candidates(value) != null
+
+    private fun recomputePageFromComposing() {
+        val last = splitSegments(composingText.toString()).lastOrNull()
+        showFinalPage = composingText.isNotEmpty() && last?.hasTone != true
+    }
+
+    private fun cycleCandidate() {
+        if (candidateChoices.isEmpty()) return
+        selectedCandidateIndex = (selectedCandidateIndex + 1).floorMod(candidateChoices.size)
+    }
+
+    private fun applyToneAtCaret(tone: String) {
+        val segments = splitSegments(composingText.toString())
+        val cursor = composingText.length
+        val last = segments.firstOrNull { cursor > it.start && cursor <= it.end }
+            ?: segments.firstOrNull() ?: return
+
+        // The dictionary may read "ㄔㄕ" as one untoned run; a caret right after a
+        // complete syllable such as ㄔ means the tone belongs to that syllable.
+        // With typing at the end of the composition the caret is always after
+        // the last segment, so this becomes reachable once the caret can move.
+        val baseEnd = if (last.hasTone) last.end - 1 else last.end
+        if (cursor in last.start + 1 until baseEnd &&
+            lexicon.isLegalBaseSyllable(composingText.substring(last.start, cursor))
+        ) {
+            composingText.insert(cursor, tone)
+            return
+        }
+
+        if (last.hasTone && last.end > last.start) {
+            composingText.deleteCharAt(last.end - 1)
+        }
+        composingText.insert(if (last.hasTone) last.end - 1 else last.end, tone)
+    }
+
+    private fun wordSelected(reading: String, word: String) {
+        if (!personalized) {
+            lastCommittedWord = ""
+            return
+        }
+        val current = store
+        if (learning && current != null) {
+            try {
+                current.recordSelection(reading, word)
+                learnContinuation(word, current)
+                sortedCandidateCache.clear()
+            } catch (error: Throwable) {
+                onError(error)
+            }
+        }
+        lastCommittedWord = word.takeIf(NextWordSuggestions::eligible).orEmpty()
+    }
+
+    private fun learnContinuation(word: String, current: UserDictionaryStore) {
+        val previous = lastCommittedWord
+        if (!NextWordSuggestions.eligible(previous) || !NextWordSuggestions.eligible(word)) return
+        current.recordSelection(NextWordSuggestions.learningKey(previous), word)
+    }
+
+    private fun showNextWordSuggestions() {
+        if (composingText.isNotEmpty()) return
+        val previous = lastCommittedWord
+        nextWordSuggestions = if (personalized && previous.isNotEmpty()) {
+            val learned = storeOrDefault<List<String>>(emptyList()) {
+                it.getLearnedCandidates(listOf(NextWordSuggestions.learningKey(previous)))
+            }
+            NextWordSuggestions.suggest(previous, learned, lexicon.nextWords(previous))
+                .ifEmpty { NextWordSuggestions.PUNCTUATION_FALLBACK }
+        } else {
+            emptyList()
+        }
+    }
+
+    private fun resetToInitial() {
+        correctingWordByWord = false
+        composingText.clear()
+        nextWordSuggestions = emptyList()
+        candidateChoices = emptyList()
+        selectedCandidateIndex = -1
+        showFinalPage = false
+    }
+
+    private fun lookupVariants(raw: String): List<String> {
+        val variants = linkedSetOf<String>()
+        variants.add(raw)
+        variants.add(markLastSegmentAsNeutralTone(raw))
+        // Toneless lookup is for readings typed without tones. When every
+        // syllable has a tone it would match words with other tones, such as
+        // 泥污 for ㄋㄧˇㄨˋ, and let them outrank the words actually typed.
+        if (splitSegments(raw).any { !it.hasTone }) variants.add(stripTones(raw))
+        variants.add(markUntonedSegmentsAsFirstTone(raw))
+        return variants.filter { it.isNotEmpty() }
+    }
+
+    private fun stripTones(raw: String): String =
+        raw.filter { it !in TONE_CHARS }
+
+    private fun markUntonedSegmentsAsFirstTone(raw: String): String {
+        val segments = splitSegments(raw)
+        if (segments.isEmpty()) return raw
+        val builder = StringBuilder()
+        var cursor = 0
+        for (segment in segments) {
+            if (cursor < segment.start) builder.append(raw.substring(cursor, segment.start))
+            builder.append(segment.text)
+            if (!segment.hasTone) builder.append(FIRST_TONE)
+            cursor = segment.end
+        }
+        if (cursor < raw.length) builder.append(raw.substring(cursor))
+        return builder.toString()
+    }
+
+    private fun markLastSegmentAsNeutralTone(raw: String): String {
+        val segments = splitSegments(raw)
+        val last = segments.lastOrNull() ?: return raw
+        val builder = StringBuilder(raw)
+        if (last.hasTone && last.end > last.start) {
+            builder.deleteCharAt(last.end - 1)
+            builder.insert(last.end - 1, NEUTRAL_TONE_CHAR)
+        } else {
+            builder.insert(last.end, NEUTRAL_TONE_CHAR)
+        }
+        return builder.toString()
+    }
+
+    private fun <T> storeOrDefault(default: T, block: (UserDictionaryStore) -> T): T {
+        val current = store ?: return default
+        return try {
+            block(current)
+        } catch (error: Throwable) {
+            onError(error)
+            default
+        }
+    }
+
+    private fun currentEdit(commit: String = ""): SessionEdit =
+        SessionEdit(commit, composingText.toString())
+
+    private fun Int.floorMod(modulus: Int): Int =
+        ((this % modulus) + modulus) % modulus
+
+    private companion object {
+        private const val PREFIX_CANDIDATE_LIMIT = 18
+        private const val CANDIDATE_CACHE_CAPACITY = 128
+        private const val NEUTRAL_PARTICLES = 2
+        private const val NEUTRAL_PARTICLE_SLOT = 2
+        private const val FIRST_TONE = "ˉ"
+        private const val NEUTRAL_TONE_CHAR = '˙'
+        private val TONE_CHARS = setOf('ˉ', '˙', 'ˊ', 'ˇ', 'ˋ')
+        private val STANDALONE_FINALS = setOf(
+            "ㄚ", "ㄛ", "ㄜ", "ㄝ", "ㄞ", "ㄟ", "ㄠ", "ㄡ",
+            "ㄢ", "ㄣ", "ㄤ", "ㄥ", "ㄦ", "ㄧ", "ㄨ", "ㄩ"
+        )
+        private val ZHUYIN_SYMBOLS = setOf(
+            'ㄅ', 'ㄆ', 'ㄇ', 'ㄈ', 'ㄉ', 'ㄊ', 'ㄋ', 'ㄌ',
+            'ㄍ', 'ㄎ', 'ㄏ', 'ㄐ', 'ㄑ', 'ㄒ',
+            'ㄓ', 'ㄔ', 'ㄕ', 'ㄖ', 'ㄗ', 'ㄘ', 'ㄙ',
+            'ㄧ', 'ㄨ', 'ㄩ',
+            'ㄚ', 'ㄛ', 'ㄜ', 'ㄝ', 'ㄞ', 'ㄟ', 'ㄠ', 'ㄡ',
+            'ㄢ', 'ㄣ', 'ㄤ', 'ㄥ', 'ㄦ'
+        )
+
+        /**
+         * Everyday particles and measure words, ahead of the dictionary's
+         * neutral-tone order, plus 一 and 不, whose tone changes with the next
+         * syllable (一個 ㄧˊ, 一天 ㄧˋ, 不是 ㄅㄨˊ).
+         */
+        private val COMMON_PARTICLES = mapOf(
+            "ㄧ" to listOf("一"), "ㄅㄨ" to listOf("不"),
+            "ㄇㄚ" to listOf("嗎"), "ㄍㄜ" to listOf("個"), "ㄉㄜ" to listOf("的"),
+            "ㄌㄜ" to listOf("了"), "ㄅㄚ" to listOf("吧"), "ㄋㄜ" to listOf("呢"), "ㄌㄚ" to listOf("啦")
+        )
+    }
+}
