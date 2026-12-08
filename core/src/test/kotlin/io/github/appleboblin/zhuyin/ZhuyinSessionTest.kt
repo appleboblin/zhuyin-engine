@@ -309,7 +309,7 @@ class ZhuyinSessionTest {
         session.typeReading("ㄅˇ")
         assertEquals(SessionEdit("ㄅˇ", ""), session.commitRaw())
 
-        assertTrue(session.nextWords.isEmpty())
+        assertEquals(emptyList<String>(), session.nextWords)
         session.typeReading("ㄏㄠˇ")
         session.pick(0)
         assertFalse(store.getLearning().any { it.reading == "@next:你" })
@@ -335,7 +335,7 @@ class ZhuyinSessionTest {
         assertTrue(session.candidates.single().provisional)
         assertEquals(SessionEdit("甲", ""), session.pick(0))
 
-        assertTrue(session.nextWords.isEmpty())
+        assertEquals(emptyList<String>(), session.nextWords)
         session.typeReading("ㄏㄠˇ")
         session.pick(0)
         assertFalse(store.getLearning().any { it.reading == "@next:你" })
@@ -478,7 +478,7 @@ class ZhuyinSessionTest {
         session.typeReading("ㄏㄠˇ")
         assertEquals(SessionEdit("好", ""), session.finish(learn = false))
 
-        assertTrue(session.nextWords.isEmpty())
+        assertEquals(emptyList<String>(), session.nextWords)
         assertFalse(store.getLearning().any { it.reading == "@next:你" })
     }
 
@@ -671,17 +671,29 @@ class ZhuyinSessionTest {
         assertEquals("好", session.nextWords.first())
 
         session.reset()
-        assertTrue(session.nextWords.isEmpty())
-
-        // The caches went too: the same reading now returns the lexicon's new word.
-        lexicon.setCandidates("ㄋㄧˇ", listOf("妳"))
-        session.typeReading("ㄋㄧˇ")
-        assertTrue(session.candidates.any { it.text == "妳" })
-        session.pick(session.candidates.indexOfFirst { it.text == "妳" })
+        assertEquals(emptyList<String>(), session.nextWords)
 
         session.typeReading("ㄏㄠˇ")
         session.pick(0)
-        assertFalse(store.getLearning().any { it.reading == "@next:你" })
+        assertEquals(
+            emptyList<String>(),
+            store.getLearning().filter { it.reading == "@next:你" }.map { it.word }
+        )
+    }
+
+    @Test
+    fun resetClearsTheCandidateCaches() {
+        val lexicon = FakeLexicon(mutableMapOf("ㄋㄧˇ" to listOf("你")))
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true)
+        session.typeReading("ㄋㄧˇ")
+        assertEquals(listOf("你"), session.candidates.map { it.text })
+
+        session.reset()
+        store.addEntry("ㄋㄧˇ", "妳")
+        session.typeReading("ㄋㄧˇ")
+
+        assertTrue(session.candidates.any { it.text == "妳" })
     }
 
     @Test
