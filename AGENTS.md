@@ -6,7 +6,12 @@ The plan, its phases and the issues for each phase live in the owner's planning 
 
 ## Licence
 
-The code is Apache-2.0 (`LICENSE`). Dictionary data keeps its own licences: CC-CEDICT data is CC BY-SA 4.0, and McBopomofo data is MIT. Keep their licence files with any copy. `NOTICE` records where the engine and data come from; update it when adding third-party code or data.
+The code is Apache-2.0 (`LICENSE`). Dictionary data keeps its own upstream licences as listed in `NOTICE`: CC-CEDICT (CC BY-SA 4.0), McBopomofo (MIT) and libtabe's BSD-style notices for the phrase readings. Keep their licence files with any copy. `NOTICE` records where the engine and data come from; update it when adding third-party code or data.
+
+## Building and testing
+
+- `nix develop` gives the toolchain: JDK 17, Android SDK platform 37.0 and build-tools 36.0.0.
+- `./gradlew build test` builds both modules and runs the tests, as CI does.
 
 ## Source project
 

@@ -22,8 +22,10 @@ headers and attribution, and fills in the commit above.
 Phase 2 adds the dictionary tables and their notices. They keep their own
 licences, separate from the Apache-2.0 code:
 
-- `zhuyin_cedict.tsv` (CC-CEDICT derived data): CC BY-SA 4.0.
-- `next_word.tsv` (McBopomofo derived data): MIT.
+- `zhuyin_cedict.tsv` is generated from CC-CEDICT data (CC BY-SA 4.0),
+  merged with McBopomofo phrase readings and frequencies (MIT). The readings
+  come from libtabe's `tsi.src`, which carries BSD-style notices.
+- `next_word.tsv` is derived from McBopomofo's `phrase.occ` (MIT).
 
 The exact source snapshots, pinned commits, transformations and licence
 copies are **TBD — Phase 2 adds them here.**
