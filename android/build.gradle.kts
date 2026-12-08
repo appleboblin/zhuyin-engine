@@ -9,7 +9,8 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        minSdk = 24
+        // Match HeliBoard's minSdk, so integrating the library needs no bump.
+        minSdk = 21
     }
 
     compileOptions {
