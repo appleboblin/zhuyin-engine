@@ -18,3 +18,4 @@ rootProject.name = "zhuyin-engine"
 
 include(":core")
 include(":android")
+include(":bench")

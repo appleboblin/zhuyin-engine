@@ -24,4 +24,6 @@ tasks.test {
         "zhuyin.data.dir",
         rootProject.layout.projectDirectory.dir("data").asFile.absolutePath
     )
+    // The next-word load test runs in a fresh JVM so the process-wide table starts empty.
+    systemProperty("zhuyin.test.classpath", sourceSets["test"].runtimeClasspath.asPath)
 }
