@@ -27,8 +27,12 @@ data class Candidate(
 /**
  * What the session did to the text field.
  *
- * The host commits [commit] at the cursor, then shows [composing] as the new
- * preedit. [commit] is empty while the user is only typing Zhuyin.
+ * The host replaces the old composition with [commit] followed by [composing],
+ * starting at `compositionStart`: the start of the old composition in the
+ * field. [composing] becomes the new preedit. [commit] is empty while the user
+ * is only typing Zhuyin. A leading pick while the caret is in the middle
+ * commits the picked text and leaves the rest composing, so the host writes
+ * both parts and the old composition's text is gone.
  *
  * [selectionStart] and [selectionEnd] are offsets into the new [composing] and
  * default to its end. After applying the edit, the host places its field
