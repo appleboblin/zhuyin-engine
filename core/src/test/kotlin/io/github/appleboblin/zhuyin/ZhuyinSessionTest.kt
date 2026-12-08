@@ -17,18 +17,27 @@ class ZhuyinSessionTest {
         private val readings: MutableMap<String, List<String>> = mutableMapOf(),
         private val prefixes: MutableMap<String, List<String>> = mutableMapOf(),
         private val legalBases: Set<String> = emptySet(),
-        private val next: Map<String, List<String>> = emptyMap()
+        next: Map<String, List<String>> = emptyMap()
     ) : ZhuyinLexicon {
         var lastPrefix = ""
             private set
         var lastPrefixLimit = 0
             private set
+        val lookups = mutableListOf<String>()
+        private val nextByPrevious = next.toMutableMap()
 
         fun setCandidates(reading: String, values: List<String>) {
             readings[reading] = values
         }
 
-        override fun candidates(reading: String): List<String>? = readings[reading]
+        fun setNext(previous: String, values: List<String>) {
+            nextByPrevious[previous] = values
+        }
+
+        override fun candidates(reading: String): List<String>? {
+            lookups += reading
+            return readings[reading]
+        }
 
         override fun prefixCandidates(prefix: String, limit: Int): List<String> {
             lastPrefix = prefix
@@ -38,7 +47,7 @@ class ZhuyinSessionTest {
 
         override fun isLegalBaseSyllable(syllable: String): Boolean = syllable in legalBases
 
-        override fun nextWords(previous: String): List<String> = next[previous].orEmpty()
+        override fun nextWords(previous: String): List<String> = nextByPrevious[previous].orEmpty()
     }
 
     private class ThrowingStore(
@@ -282,6 +291,57 @@ class ZhuyinSessionTest {
     }
 
     @Test
+    fun rawCommitClearsTheNextWordContext() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄋㄧˇ" to listOf("你"),
+                "ㄅˇ" to listOf("甲"),
+                "ㄏㄠˇ" to listOf("好")
+            ),
+            next = mapOf("你" to listOf("好"))
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄋㄧˇ")
+        session.pick(0)
+        assertEquals("好", session.nextWords.first())
+
+        session.typeReading("ㄅˇ")
+        assertEquals(SessionEdit("ㄅˇ", ""), session.commitRaw())
+
+        assertTrue(session.nextWords.isEmpty())
+        session.typeReading("ㄏㄠˇ")
+        session.pick(0)
+        assertFalse(store.getLearning().any { it.reading == "@next:你" })
+    }
+
+    @Test
+    fun provisionalCommitClearsTheNextWordContext() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄋㄧˇ" to listOf("你"),
+                "ㄏㄠˇ" to listOf("好")
+            ),
+            prefixes = mutableMapOf("ㄅ" to listOf("甲")),
+            next = mapOf("你" to listOf("好"))
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄋㄧˇ")
+        session.pick(0)
+        assertEquals("好", session.nextWords.first())
+
+        session.typeReading("ㄅ")
+        assertTrue(session.candidates.single().provisional)
+        assertEquals(SessionEdit("甲", ""), session.pick(0))
+
+        assertTrue(session.nextWords.isEmpty())
+        session.typeReading("ㄏㄠˇ")
+        session.pick(0)
+        assertFalse(store.getLearning().any { it.reading == "@next:你" })
+    }
+
+    @Test
     fun pickClearsTheSortedCandidateCache() {
         val lexicon = FakeLexicon(mutableMapOf("ㄅ" to listOf("甲", "乙")))
         val store = InMemoryUserDictionaryStore()
@@ -310,6 +370,25 @@ class ZhuyinSessionTest {
         val personalized = session(lexicon, store, personalized = true)
         personalized.typeReading("ㄅ")
         assertEquals(listOf("自訂", "乙", "甲"), personalized.candidates.map { it.text })
+    }
+
+    @Test
+    fun personalizedSetterClearsTheCandidateCaches() {
+        val lexicon = FakeLexicon(mutableMapOf("ㄅ" to listOf("甲")))
+        val store = InMemoryUserDictionaryStore()
+        store.addEntry("ㄅ", "自訂")
+        val session = session(lexicon, store, personalized = true)
+
+        session.typeReading("ㄅ")
+        assertEquals(listOf("自訂", "甲"), session.candidates.map { it.text })
+
+        session.personalized = false
+        assertEquals(listOf("甲"), session.candidates.map { it.text })
+
+        // Added while personalization was off; the cached user lookup must not hide it.
+        store.addEntry("ㄅ", "新")
+        session.personalized = true
+        assertEquals(listOf("新", "自訂", "甲"), session.candidates.map { it.text })
     }
 
     @Test
@@ -379,6 +458,28 @@ class ZhuyinSessionTest {
         assertEquals(SessionEdit("甲乙", ""), session.finish(learn = false))
 
         assertEquals(0, store.learningEntryCount())
+    }
+
+    @Test
+    fun finishWithoutLearningClearsTheNextWordContext() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄋㄧˇ" to listOf("你"),
+                "ㄏㄠˇ" to listOf("好")
+            ),
+            next = mapOf("你" to listOf("好"))
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄋㄧˇ")
+        session.pick(0)
+        assertEquals("好", session.nextWords.first())
+
+        session.typeReading("ㄏㄠˇ")
+        assertEquals(SessionEdit("好", ""), session.finish(learn = false))
+
+        assertTrue(session.nextWords.isEmpty())
+        assertFalse(store.getLearning().any { it.reading == "@next:你" })
     }
 
     @Test
@@ -477,6 +578,18 @@ class ZhuyinSessionTest {
     }
 
     @Test
+    fun ineligibleCommittedWordsDoNotBecomeNextWordContexts() {
+        for (word in listOf("abc", "😀")) {
+            val lexicon = FakeLexicon(mutableMapOf("ㄅ" to listOf(word)))
+            val session = session(lexicon, personalized = true)
+            session.typeReading("ㄅ")
+
+            assertEquals(SessionEdit(word, ""), session.pick(0))
+            assertTrue("next words for '$word': ${session.nextWords}", session.nextWords.isEmpty())
+        }
+    }
+
+    @Test
     fun throwingStoreIsTreatedAsEmpty() {
         val lexicon = FakeLexicon(mutableMapOf("ㄋㄧˇ" to listOf("你")))
         val delegate = InMemoryUserDictionaryStore()
@@ -509,6 +622,23 @@ class ZhuyinSessionTest {
     }
 
     @Test
+    fun invalidateCachesRefreshesShownNextWords() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf("ㄗㄠˇ" to listOf("早")),
+            next = mapOf("早" to listOf("安"))
+        )
+        val session = session(lexicon, personalized = true)
+        session.typeReading("ㄗㄠˇ")
+        session.pick(0)
+        assertEquals(listOf("安"), session.nextWords)
+
+        lexicon.setNext("早", listOf("上"))
+        session.invalidateCaches()
+
+        assertEquals(listOf("上"), session.nextWords)
+    }
+
+    @Test
     fun resetDropsTheComposition() {
         val lexicon = FakeLexicon(
             readings = mutableMapOf("ㄋㄧˇ" to listOf("你")),
@@ -523,6 +653,35 @@ class ZhuyinSessionTest {
         assertTrue(session.candidates.isEmpty())
         assertEquals(-1, session.selectedIndex)
         assertTrue(session.nextWords.isEmpty())
+    }
+
+    @Test
+    fun resetDoesNotLearnAContinuationFromTheOldField() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄋㄧˇ" to listOf("你"),
+                "ㄏㄠˇ" to listOf("好")
+            ),
+            next = mapOf("你" to listOf("好"))
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄋㄧˇ")
+        session.pick(0)
+        assertEquals("好", session.nextWords.first())
+
+        session.reset()
+        assertTrue(session.nextWords.isEmpty())
+
+        // The caches went too: the same reading now returns the lexicon's new word.
+        lexicon.setCandidates("ㄋㄧˇ", listOf("妳"))
+        session.typeReading("ㄋㄧˇ")
+        assertTrue(session.candidates.any { it.text == "妳" })
+        session.pick(session.candidates.indexOfFirst { it.text == "妳" })
+
+        session.typeReading("ㄏㄠˇ")
+        session.pick(0)
+        assertFalse(store.getLearning().any { it.reading == "@next:你" })
     }
 
     @Test
@@ -602,6 +761,44 @@ class ZhuyinSessionTest {
         session.typeReading("ㄅ")
 
         assertEquals(listOf("甲"), session.candidates.map { it.text })
+    }
+
+    @Test
+    fun fullyTonedReadingDoesNotLookUpTheTonelessKey() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄋㄧ" to emptyList(),
+                "ㄨ" to emptyList(),
+                "ㄋㄧㄨ" to listOf("泥污")
+            )
+        )
+        val session = session(lexicon)
+
+        session.typeReading("ㄋㄧˇㄨˋ")
+
+        // Typing the last symbol without its tone legitimately tries the toneless
+        // key; only the final, fully toned lookup must not.
+        lexicon.lookups.clear()
+        session.invalidateCaches()
+
+        assertFalse("looked up ${lexicon.lookups}", "ㄋㄧㄨ" in lexicon.lookups)
+        assertEquals(emptyList<String>(), session.candidates.map { it.text })
+    }
+
+    @Test
+    fun firstToneFallbackOnlyAppliesToASingleSyllable() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄅㄨ" to emptyList(),
+                "ㄕ" to emptyList(),
+                "ㄅㄨㄕ" to listOf("不是")
+            )
+        )
+        val session = session(lexicon)
+
+        session.typeReading("ㄅㄨˊㄕˋ")
+
+        assertEquals(emptyList<String>(), session.candidates.map { it.text })
     }
 
     @Test

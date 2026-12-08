@@ -21,8 +21,9 @@ package io.github.appleboblin.zhuyin
  * [composing], [candidates], [selectedIndex] and [nextWords] after the call.
  *
  * The session is not thread-safe: call it from one thread, as Dynamic did on
- * the input thread. [reset] starts a new field; [forgetContext] tells it that
- * something outside moved the text or cursor.
+ * the input thread. [reset] starts a new field and clears the next-word context
+ * and caches; [forgetContext] tells it that something outside moved the text or
+ * cursor without dropping the composition.
  */
 class ZhuyinSession(
     private val lexicon: ZhuyinLexicon,
@@ -43,12 +44,14 @@ class ZhuyinSession(
             field = value
             sortedCandidateCache.clear()
             userCandidateCache.clear()
-            lastCommittedWord = ""
-            nextWordSuggestions = emptyList()
+            clearNextWordContext()
             if (composingText.isNotEmpty()) refreshCandidates(resetSelection = false)
         }
 
-    /** The host's learning switch. Off means picks are not recorded and not learned. */
+    /**
+     * The host's learning switch. Off stops new picks being recorded, but
+     * stored learning still ranks candidates, as in Dynamic.
+     */
     var learning: Boolean = false
 
     private val composingText = StringBuilder()
@@ -138,8 +141,7 @@ class ZhuyinSession(
      */
     fun space(): SessionEdit? {
         if (composingText.isEmpty()) {
-            lastCommittedWord = ""
-            nextWordSuggestions = emptyList()
+            clearNextWordContext()
             return null
         }
         if (showFinalPage) {
@@ -245,8 +247,7 @@ class ZhuyinSession(
      * across the change. The displayed next words go with it.
      */
     fun forgetContext() {
-        lastCommittedWord = ""
-        nextWordSuggestions = emptyList()
+        clearNextWordContext()
     }
 
     /** The word list or learning changed elsewhere; refresh what is shown. */
@@ -260,9 +261,22 @@ class ZhuyinSession(
         }
     }
 
-    /** Drops the composition and its candidates. The context stays until [forgetContext]. */
+    private fun clearNextWordContext() {
+        lastCommittedWord = ""
+        nextWordSuggestions = emptyList()
+    }
+
+    /**
+     * Starts a new field: drops the composition and its candidates, forgets the
+     * last committed word and its suggestions, and clears both candidate
+     * caches, as Dynamic's `onStartInput` does. A pick in the new field is not
+     * learned as a continuation of the old one.
+     */
     fun reset() {
         resetToInitial()
+        clearNextWordContext()
+        sortedCandidateCache.clear()
+        userCandidateCache.clear()
     }
 
     private fun pickInternal(index: Int, recordLearning: Boolean): SessionEdit {
@@ -277,6 +291,10 @@ class ZhuyinSession(
         composingText.append(selection.remainingText)
         if (recordLearning && !choice.isProvisional) {
             wordSelected(selection.reading, selection.committedText)
+        } else {
+            // A provisional or unrecorded commit is not a context word, so the
+            // word before it must not suggest continuations across it.
+            clearNextWordContext()
         }
         // Picking part of the reading means the sentence was wrong: offer the
         // rest word by word instead of as another sentence.
@@ -290,6 +308,8 @@ class ZhuyinSession(
     private fun commitRawEdit(): SessionEdit {
         val raw = composingText.toString()
         resetToInitial()
+        // Raw Zhuyin is not a recorded word, so it cannot anchor a continuation.
+        clearNextWordContext()
         showNextWordSuggestions()
         return SessionEdit(raw, "")
     }
@@ -452,7 +472,7 @@ class ZhuyinSession(
 
     private fun wordSelected(reading: String, word: String) {
         if (!personalized) {
-            lastCommittedWord = ""
+            clearNextWordContext()
             return
         }
         val current = store
