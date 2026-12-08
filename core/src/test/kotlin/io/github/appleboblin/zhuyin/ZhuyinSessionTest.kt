@@ -894,6 +894,26 @@ class ZhuyinSessionTest {
     }
 
     @Test
+    fun toneWithANonCollapsedSelectionKeepsTheRestOfTheReading() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄅˇ" to listOf("甲"),
+                "ㄅˊ" to listOf("乙"),
+                "ㄆ" to listOf("丙")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄅˇㄆ")
+        session.setSelection(0, 2)
+
+        assertEquals(SessionEdit("", "ㄅˊㄆ", 2, 2), session.type("ˊ"))
+
+        assertEquals("ㄅˊㄆ", session.composing)
+        assertEquals(2, session.selectionStart)
+        assertEquals(2, session.selectionEnd)
+    }
+
+    @Test
     fun toneAfterALegalBaseInsertsBeforeTheRestOfTheSegment() {
         val lexicon = FakeLexicon(
             readings = mutableMapOf("ㄔㄕ" to listOf("甲")),
@@ -965,6 +985,40 @@ class ZhuyinSessionTest {
     }
 
     @Test
+    fun spaceFirstToneWithANonCollapsedSelectionKeepsTheRestOfTheReading() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄅ" to listOf("甲"),
+                "ㄅˉ" to listOf("乙")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄅㄆ")
+        session.setSelection(1, 2)
+
+        assertEquals(SessionEdit("", "ㄅˉㄆ", 2, 2), session.space())
+
+        assertEquals("ㄅˉㄆ", session.composing)
+        assertEquals(2, session.selectionStart)
+        assertEquals(2, session.selectionEnd)
+    }
+
+    @Test
+    fun spaceCycleWithANonCollapsedSelectionKeepsIt() {
+        val lexicon = FakeLexicon(mutableMapOf("ㄅㄆ" to listOf("甲", "乙")))
+        val session = session(lexicon)
+        session.typeReading("ㄅㄆ")
+        session.setSelection(0, 1)
+
+        assertEquals(SessionEdit("", "ㄅㄆ", 0, 1), session.space())
+
+        assertEquals(1, session.selectedIndex)
+        assertEquals("ㄅㄆ", session.composing)
+        assertEquals(0, session.selectionStart)
+        assertEquals(1, session.selectionEnd)
+    }
+
+    @Test
     fun movingTheCaretDoesNotResetTheCandidateChoice() {
         val lexicon = FakeLexicon(mutableMapOf("ㄅˇ" to listOf("甲", "乙")))
         val session = session(lexicon)
@@ -1006,6 +1060,40 @@ class ZhuyinSessionTest {
         session.setSelection(99, -5)
         assertEquals(0, session.selectionStart)
         assertEquals(3, session.selectionEnd)
+    }
+
+    @Test
+    fun moveCaretWithARangeAppliesTheRemainingSteps() {
+        val session = session(FakeLexicon())
+        session.typeReading("ㄅㄆㄇ")
+
+        session.setSelection(0, 1)
+        session.moveCaret(2)
+        assertEquals(2, session.selectionStart)
+        assertEquals(2, session.selectionEnd)
+
+        session.setSelection(1, 3)
+        session.moveCaret(-2)
+        assertEquals(0, session.selectionStart)
+        assertEquals(0, session.selectionEnd)
+    }
+
+    @Test
+    fun selectionCallsOnAnEmptyCompositionStayAtZero() {
+        val session = session(FakeLexicon())
+
+        session.setSelection(5, -3)
+        assertEquals(0, session.selectionStart)
+        assertEquals(0, session.selectionEnd)
+
+        session.moveCaret(2)
+        assertEquals(0, session.selectionStart)
+        assertEquals(0, session.selectionEnd)
+
+        session.moveCaret(-1)
+        assertEquals(0, session.selectionStart)
+        assertEquals(0, session.selectionEnd)
+        assertEquals("", session.composing)
     }
 
     @Test
