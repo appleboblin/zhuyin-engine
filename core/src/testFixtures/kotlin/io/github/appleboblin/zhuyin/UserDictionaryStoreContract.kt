@@ -262,9 +262,10 @@ abstract class UserDictionaryStoreContract {
                 entries = listOf(
                     UserDictionaryEntry(0, "ㄋㄧˇ", "你", createdAt = 50, updatedAt = 150)
                 ),
+                // The larger count comes first, so a last-row-wins merge would lower it.
                 learning = listOf(
-                    CandidateLearningEntry("ㄋㄧˇ", "你", count = 2, updatedAt = 400),
-                    CandidateLearningEntry("ㄋㄧˇ", "你", count = 5, updatedAt = 250)
+                    CandidateLearningEntry("ㄋㄧˇ", "你", count = 5, updatedAt = 400),
+                    CandidateLearningEntry("ㄋㄧˇ", "你", count = 2, updatedAt = 250)
                 )
             )
 
