@@ -27,10 +27,28 @@ data class Candidate(
 /**
  * What the session did to the text field.
  *
- * The host commits [commit] at the cursor, then shows [composing] as the new
- * preedit. [commit] is empty while the user is only typing Zhuyin.
+ * The host replaces the old composition with [commit] followed by [composing],
+ * starting at `compositionStart`: the start of the old composition in the
+ * field. [composing] becomes the new preedit. [commit] is empty while the user
+ * is only typing Zhuyin. A leading pick while the caret is in the middle
+ * commits the picked text and leaves the rest composing, so the host writes
+ * both parts and the old composition's text is gone.
+ *
+ * [selectionStart] and [selectionEnd] are offsets into the new [composing] and
+ * default to its end. After applying the edit, the host places its field
+ * selection at `compositionStart + commit.length + selectionStart/End`.
+ *
+ * When the host's own selection leaves the composition, it calls
+ * [ZhuyinSession.commitRaw] and applies that edit before moving. A selection
+ * spanning outside the composition is the host's problem; finish it first.
+ * For ◀ ▶ at the edge of the composition, the host takes the same path: call
+ * [ZhuyinSession.commitRaw], apply it, then move its field caret past the edge,
+ * as Dynamic's `moveEditingCursor` does. [ZhuyinSession.setSelection] and
+ * [ZhuyinSession.moveCaret] stay inside the composition.
  */
 data class SessionEdit(
     val commit: String,
-    val composing: String
+    val composing: String,
+    val selectionStart: Int = composing.length,
+    val selectionEnd: Int = composing.length
 )
