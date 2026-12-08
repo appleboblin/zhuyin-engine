@@ -319,6 +319,147 @@ class ZhuyinSessionTest {
     }
 
     @Test
+    fun backspaceAtTheReadingStartUndoesTheNewestPick() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄓㄜˋ" to listOf("這"),
+                "ㄕˋ" to listOf("是"),
+                "ㄇㄚˋ" to listOf("嗎")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄓㄜˋㄕˋㄇㄚˋ")
+        assertEquals("", session.pickText("這").commit)
+        assertEquals("", session.pickText("是").commit)
+        assertEquals("這是ㄇㄚˋ", session.composing)
+
+        assertNull(session.setSelection(2, 2))
+        val undo = session.backspace()
+        assertEquals("", undo?.commit)
+        assertEquals("這ㄕˋㄇㄚˋ", undo?.composing)
+        assertEquals(1, undo?.convertedLength)
+        assertEquals("這ㄕˋㄇㄚˋ", session.composing)
+
+        assertNull(session.setSelection(1, 1))
+        val olderUndo = session.backspace()
+        assertEquals("", olderUndo?.commit)
+        assertEquals("ㄓㄜˋㄕˋㄇㄚˋ", olderUndo?.composing)
+        assertEquals(0, olderUndo?.convertedLength)
+        assertEquals("ㄓㄜˋㄕˋㄇㄚˋ", session.composing)
+    }
+
+    @Test
+    fun backspaceAtTheStartOfAnEmptyReadingAfterTypingUndoesThePick() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄓㄜˋ" to listOf("這"),
+                "ㄕˋ" to listOf("是")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄓㄜˋㄕˋ")
+        assertEquals("", session.pickText("這").commit)
+        session.typeReading("ㄏ")
+        assertEquals("這ㄕˋㄏ", session.composing)
+
+        repeat(3) { session.backspace() }
+        assertEquals("這", session.composing)
+        assertEquals(1, session.convertedLength)
+        assertTrue(session.candidates.isEmpty())
+
+        val undo = session.backspace()
+        assertEquals("", undo?.commit)
+        assertEquals("ㄓㄜˋ", undo?.composing)
+        assertEquals(0, undo?.convertedLength)
+        assertEquals("ㄓㄜˋ", session.composing)
+        assertEquals(0, session.convertedLength)
+        assertEquals(3, session.selectionStart)
+
+        // The next Backspace deletes a reading symbol, not another pick.
+        assertEquals(SessionEdit("", "ㄓㄜ", 2, 2), session.backspace())
+    }
+
+    @Test
+    fun confirmWithOnlyConvertedTextLeftCommitsItAndRecordsThePick() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄓㄜˋ" to listOf("這"),
+                "ㄕˋ" to listOf("是")
+            )
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄓㄜˋㄕˋ")
+        assertEquals("", session.pickText("這").commit)
+        session.typeReading("ㄏ")
+        repeat(3) { session.backspace() }
+        assertEquals("這", session.composing)
+
+        assertEquals(SessionEdit("這", "", 0, 0), session.confirm())
+
+        assertEquals("", session.composing)
+        assertEquals(0, session.convertedLength)
+        assertTrue(session.candidates.isEmpty())
+        assertEquals(-1, session.selectedIndex)
+        val learned = store.getLearning().single()
+        assertEquals("ㄓㄜˋ", learned.reading)
+        assertEquals("這", learned.word)
+    }
+
+    @Test
+    fun finishWithOnlyConvertedTextLeftCommitsItAndRecordsThePick() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄓㄜˋ" to listOf("這"),
+                "ㄕˋ" to listOf("是")
+            )
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄓㄜˋㄕˋ")
+        assertEquals("", session.pickText("這").commit)
+        session.typeReading("ㄏ")
+        repeat(3) { session.backspace() }
+        assertEquals("這", session.composing)
+
+        assertEquals(SessionEdit("這", "", 0, 0), session.finish())
+
+        assertEquals("", session.composing)
+        assertEquals(0, session.convertedLength)
+        assertTrue(session.candidates.isEmpty())
+        val learned = store.getLearning().single()
+        assertEquals("ㄓㄜˋ", learned.reading)
+        assertEquals("這", learned.word)
+    }
+
+    @Test
+    fun finishWithoutLearningStillRecordsEarlierPicksWhenOnlyConvertedTextIsLeft() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄓㄜˋ" to listOf("這"),
+                "ㄕˋ" to listOf("是")
+            )
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄓㄜˋㄕˋ")
+        assertEquals("", session.pickText("這").commit)
+        session.typeReading("ㄏ")
+        repeat(3) { session.backspace() }
+        assertEquals("這", session.composing)
+
+        assertEquals(SessionEdit("這", "", 0, 0), session.finish(learn = false))
+
+        assertEquals("", session.composing)
+        assertEquals(0, session.convertedLength)
+        assertTrue(session.candidates.isEmpty())
+        // The explicit pick keeps its own learning flag; focus loss still records it.
+        val learned = store.getLearning().single()
+        assertEquals("ㄓㄜˋ", learned.reading)
+        assertEquals("這", learned.word)
+    }
+
+    @Test
     fun confirmCommitsPendingConvertedTextWithTheRest() {
         val lexicon = FakeLexicon(
             mutableMapOf(

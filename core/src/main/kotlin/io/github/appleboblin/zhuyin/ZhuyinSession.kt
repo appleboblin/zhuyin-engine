@@ -25,7 +25,7 @@ package io.github.appleboblin.zhuyin
  * A pick that covers part of the reading converts it but keeps it in
  * [composing]; [convertedLength] says how much of it is converted. The pick
  * that leaves no reading commits all the converted text at once, and Backspace
- * right after a partial pick undoes that pick.
+ * right after a partial pick or at the start of the reading undoes that pick.
  *
  * [setSelection] and [moveCaret] move the caret inside the unconverted reading;
  * read [selectionStart] and [selectionEnd] afterwards. Moving into converted
@@ -278,25 +278,30 @@ class ZhuyinSession(
     }
 
     /**
-     * Deletes the selection, or the character before the caret. At the start
-     * of a non-empty composition this is a no-op edit, so the host never
-     * deletes text before the preedit. `null` with nothing composing.
+     * Deletes the selection, or the character before the caret. With picks
+     * pending, Backspace undoes the newest pick instead when it comes right
+     * after a pick or the caret is at the start of the reading, which includes
+     * an empty reading. At the start of a non-empty composition this is
+     * otherwise a no-op edit, so the host never deletes text before the
+     * preedit. `null` with nothing composing.
      */
     fun backspace(): SessionEdit? {
         if (composing.isEmpty()) return null
-        if (pendingPicks.isNotEmpty() && lastActionWasPick) {
+        val (start, end) = composingSelection()
+        val atReadingStart = start == 0 && end == 0
+        if (pendingPicks.isNotEmpty() && (lastActionWasPick || atReadingStart)) {
             undoLastPick()
             composingSelectionStart = composingText.length
             composingSelectionEnd = composingText.length
-            // Keep the flag so repeated Backspace undoes the older picks.
-            lastActionWasPick = true
+            // A Backspace right after a pick keeps undoing the older picks.
+            // One at the reading start does not, so the next press deletes a
+            // reading symbol from the end of the restored text.
             recomputePageFromComposing()
             refreshCandidates(resetSelection = true)
             return currentEdit()
         }
         lastActionWasPick = false
-        val (start, end) = composingSelection()
-        if (start == 0 && end == 0) return currentEdit()
+        if (atReadingStart) return currentEdit()
         val deleteStart = if (start == end) start - 1 else start
         composingText.delete(deleteStart, end)
         composingSelectionStart = deleteStart
@@ -344,12 +349,14 @@ class ZhuyinSession(
     /**
      * Commits everything still composing: the pending converted text, then
      * picks the highlighted candidate until nothing is left, falling back to
-     * the raw Zhuyin. The host calls this before a symbol, digit or
-     * punctuation, and with `learn = false` when the field loses focus. `null`
-     * with nothing composing.
+     * the raw Zhuyin. With only converted text left, it commits that and
+     * records its picks, as [commitRaw] does. The host calls this before a
+     * symbol, digit or punctuation, and with `learn = false` when the field
+     * loses focus. `null` with nothing composing.
      */
     fun finish(learn: Boolean = true): SessionEdit? {
         if (composing.isEmpty()) return null
+        if (composingText.isEmpty()) return commitPending()
         val commit = StringBuilder()
         while (composingText.isNotEmpty()) {
             val choice = candidateChoices.getOrNull(selectedCandidateIndex)
