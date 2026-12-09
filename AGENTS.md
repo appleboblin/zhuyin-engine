@@ -1,8 +1,8 @@
 # AGENTS.md: appleboblin/zhuyin-engine
 
-This is the Zhuyin (Bopomofo) engine for the owner's keyboard app: a standalone Kotlin library taken from Dynamic Zhuyin Keyboard, with no Android UI. `core` is pure Kotlin/JVM; `android` will hold the Android storage adapter. The keyboard that uses it is `appleboblin/HeliBoard` (`~/github/HeliBoard`).
+This is the Zhuyin engine for the owner's keyboard app: a standalone Kotlin library taken from Dynamic Zhuyin Keyboard, with no Android UI. `core` is pure Kotlin/JVM; `android` will hold the Android storage adapter. The keyboard that uses it is `appleboblin/HeliBoard` (`~/github/HeliBoard`).
 
-The plan, its phases and the issues for each phase live in the owner's planning repo, `~/github/futo-bopomofo`: read `docs/heliboard/PLAN.md` there before design work.
+The plan, its phases and the issues for each phase live in the owner's planning repo, `appleboblin/zhuyin-keyboard` (`~/github/zhuyin-keyboard`): read `docs/heliboard/PLAN.md` there before design work.
 
 ## Licence
 
