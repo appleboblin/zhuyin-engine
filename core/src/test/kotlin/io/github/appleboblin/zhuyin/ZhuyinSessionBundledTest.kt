@@ -95,11 +95,12 @@ class ZhuyinSessionBundledTest {
         // Dynamic's fallsBackToLongestConvertiblePhrasePrefixAndLeavesSuffix.
         // The caret does not change which span a pick commits.
         session.setSelection(5, 5)
-        assertEquals(SessionEdit("中華", "ㄖㄣˊ", 3, 3), session.pick(1))
+        assertEquals(SessionEdit("", "中華ㄖㄣˊ", 5, 5, 2), session.pick(1))
 
-        assertEquals("ㄖㄣˊ", session.composing)
+        assertEquals("中華ㄖㄣˊ", session.composing)
+        assertEquals(2, session.convertedLength)
         assertEquals("人", session.candidates.first().text)
-        assertEquals(SessionEdit("人", "", 0, 0), session.pick(0))
+        assertEquals(SessionEdit("中華人", "", 0, 0), session.pick(0))
     }
 
     private companion object {
