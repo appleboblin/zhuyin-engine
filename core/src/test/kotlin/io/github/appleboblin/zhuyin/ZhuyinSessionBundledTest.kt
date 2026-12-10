@@ -127,6 +127,74 @@ class ZhuyinSessionBundledTest {
         assertEquals("我愛你", session.candidates.first().text)
     }
 
+    @Test
+    fun longerReadingAddsMoreWordsAfterTodaysCandidates() {
+        val session = session()
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        assertEquals(
+            listOf("我們", "我", "婐", "我們的", "我們倆", "我們這一班"),
+            session.candidates.map { it.text }
+        )
+        assertEquals(
+            listOf(0, 0, 0, 0, 0, 0),
+            session.candidates.map { it.start }
+        )
+        assertEquals(
+            listOf(6, 3, 3, 6, 6, 6),
+            session.candidates.map { it.end }
+        )
+        assertEquals(
+            session.candidates.size,
+            session.candidates.map { it.text }.distinct().size
+        )
+    }
+
+    @Test
+    fun incompleteLongerReadingKeepsItsCandidatesWithoutRepeats() {
+        val session = session()
+        session.typeReading("ㄨㄛˇㄇ")
+
+        assertEquals(
+            listOf(
+                "我媽", "我", "婐", "我們", "我嗎", "我沒",
+                "我媽媽", "我們的", "我沒有", "我們倆", "我們這一班"
+            ),
+            session.candidates.map { it.text }
+        )
+        assertEquals(
+            session.candidates.size,
+            session.candidates.map { it.text }.distinct().size
+        )
+    }
+
+    @Test
+    fun pickingAFirstSyllableCharacterFromTheLongerListKeepsTheRest() {
+        val session = session()
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        assertEquals(
+            SessionEdit("", "婐ㄇㄣˊ", 4, 4, 1),
+            session.pick(session.candidates.indexOfFirst { it.text == "婐" })
+        )
+        assertEquals("婐ㄇㄣˊ", session.composing)
+        assertEquals(1, session.convertedLength)
+        assertEquals("門", session.candidates.first().text)
+        assertEquals("婐門", session.pick(0).commit)
+    }
+
+    @Test
+    fun pickingAMoreWordsCandidateFromTheBundledListCommitsTheWholeReading() {
+        val session = session()
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        assertEquals(
+            "我們的",
+            session.pick(session.candidates.indexOfFirst { it.text == "我們的" }).commit
+        )
+        assertEquals("", session.composing)
+    }
+
     private companion object {
         val sharedLexicon: BundledLexicon by lazy {
             val directory = Path.of(

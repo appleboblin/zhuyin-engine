@@ -1235,6 +1235,131 @@ class ZhuyinSessionTest {
     }
 
     @Test
+    fun multiSyllableCandidatesKeepTodaysThenAddMoreWordsAndFirstSyllableCharacters() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
+                "ㄨㄛˇ" to listOf("我", "婐"),
+                "ㄇㄣ" to emptyList(),
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們"),
+                "ㄇㄣˊ" to listOf("們")
+            ),
+            prefixes = mutableMapOf(
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們", "我", "我們的", "我們倆")
+            )
+        )
+        val session = session(lexicon)
+
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        assertEquals(
+            listOf("我們", "我", "婐", "我們的", "我們倆"),
+            session.candidates.map { it.text }
+        )
+        assertEquals(
+            listOf("ㄨㄛˇㄇㄣˊ", "ㄨㄛˇ", "ㄨㄛˇ", "ㄨㄛˇㄇㄣˊ", "ㄨㄛˇㄇㄣˊ"),
+            session.candidates.map { it.reading }
+        )
+        assertEquals(listOf(6, 3, 3, 6, 6), session.candidates.map { it.end })
+        assertEquals(
+            session.candidates.size,
+            session.candidates.map { it.text }.distinct().size
+        )
+    }
+
+    @Test
+    fun pickingAFirstSyllableCharacterConvertsOnlyThatSyllable() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
+                "ㄨㄛˇ" to listOf("我", "婐"),
+                "ㄇㄣ" to emptyList(),
+                "ㄨㄛˇㄇㄣˊ" to listOf("們"),
+                "ㄇㄣˊ" to listOf("們")
+            ),
+            prefixes = mutableMapOf("ㄨㄛˇㄇㄣˊ" to listOf("我們"))
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        assertEquals(
+            SessionEdit("", "婐ㄇㄣˊ", 4, 4, 1),
+            session.pickText("婐")
+        )
+        assertEquals("婐ㄇㄣˊ", session.composing)
+        assertEquals(1, session.convertedLength)
+        assertEquals(SessionEdit("婐們", "", 0, 0), session.pickText("們"))
+    }
+
+    @Test
+    fun pickingAMoreWordsCandidateCoversTheWholeReadingAndIsLearned() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
+                "ㄨㄛˇ" to listOf("我"),
+                "ㄇㄣ" to emptyList(),
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們")
+            ),
+            prefixes = mutableMapOf("ㄨㄛˇㄇㄣˊ" to listOf("我們的"))
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        assertEquals(SessionEdit("我們的", ""), session.pickText("我們的"))
+
+        val learned = store.getLearning().single()
+        assertEquals("ㄨㄛˇㄇㄣˊ", learned.reading)
+        assertEquals("我們的", learned.word)
+    }
+
+    @Test
+    fun multiSyllableCandidatesAreCappedAtTwoHundred() {
+        val words = (0 until 300).map { "詞$it" }
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
+                "ㄨㄛˇ" to listOf("我", "婐"),
+                "ㄇㄣ" to emptyList(),
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們")
+            ),
+            prefixes = mutableMapOf("ㄨㄛˇㄇㄣˊ" to words)
+        )
+        val session = session(lexicon)
+
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        assertEquals(200, session.candidates.size)
+        assertEquals(
+            listOf("我們", "我", "婐") + words.take(197),
+            session.candidates.map { it.text }
+        )
+    }
+
+    @Test
+    fun spaceCyclesThroughTheExpandedListAndWraps() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
+                "ㄨㄛˇ" to listOf("我", "婐"),
+                "ㄇㄣ" to emptyList(),
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們")
+            ),
+            prefixes = mutableMapOf("ㄨㄛˇㄇㄣˊ" to listOf("我們的", "我們倆"))
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+        assertEquals(5, session.candidates.size)
+
+        for (index in 1 until session.candidates.size) {
+            session.space()
+            assertEquals(index, session.selectedIndex)
+        }
+        session.space()
+        assertEquals(0, session.selectedIndex)
+    }
+
+    @Test
     fun prefixLookupsUseTheLimitOfEighteen() {
         val lexicon = FakeLexicon(prefixes = mutableMapOf("ㄅ" to listOf("甲")))
         val session = session(lexicon)
