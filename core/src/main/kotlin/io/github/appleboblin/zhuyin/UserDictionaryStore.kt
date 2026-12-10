@@ -52,6 +52,15 @@ interface UserDictionaryStore : Closeable {
 
     fun recordSelection(reading: String, word: String, increment: Int = 1)
 
+    /**
+     * Takes one count back from a learned selection, as [recordSelection] would
+     * add it: the count floors at zero and the row that reaches it is removed.
+     * A missing row or a blank reading or word changes nothing. The row keeps
+     * its [CandidateLearningEntry.updatedAt] so an undo does not look like a
+     * newer pick when counts tie.
+     */
+    fun unrecordSelection(reading: String, word: String)
+
     fun getLearning(): List<CandidateLearningEntry>
 
     fun getLearningCounts(readings: List<String>): Map<String, Int>

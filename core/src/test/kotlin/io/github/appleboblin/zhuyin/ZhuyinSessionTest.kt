@@ -1891,12 +1891,14 @@ class ZhuyinSessionTest {
             val session = session(lexicon, store, personalized = true, learning = true)
             session.typeReading("ㄋㄧˇ")
             assertEquals(SessionEdit("你", ""), session.pick(0))
-            val before = store.getLearning()
 
             action(session)
 
+            // The action may learn something of its own (a next-word pick
+            // does); unlearning must still leave that alone.
+            val beforeUnlearn = store.getLearning()
             assertFalse("$name should forget the last commit", session.unlearnLastCommit())
-            assertEquals("$name changed the stored learning", before, store.getLearning())
+            assertEquals("$name let unlearning change the store", beforeUnlearn, store.getLearning())
         }
     }
 

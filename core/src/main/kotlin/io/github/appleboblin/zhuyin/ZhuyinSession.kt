@@ -26,6 +26,8 @@ package io.github.appleboblin.zhuyin
  * [composing]; [convertedLength] says how much of it is converted. The pick
  * that leaves no reading commits all the converted text at once, and Backspace
  * right after a partial pick or at the start of the reading undoes that pick.
+ * The first Backspace after a commit can take that commit's learning back with
+ * [unlearnLastCommit]; any other call that changes state drops the record.
  *
  * [setSelection] and [moveCaret] move the caret inside the unconverted reading;
  * read [selectionStart] and [selectionEnd] afterwards. Moving into converted
@@ -58,6 +60,7 @@ class ZhuyinSession(
         set(value) {
             if (field == value) return
             field = value
+            clearLastCommitLearning()
             sortedCandidateCache.clear()
             userCandidateCache.clear()
             clearNextWordContext()
@@ -69,6 +72,11 @@ class ZhuyinSession(
      * stored learning still ranks candidates, as in Dynamic.
      */
     var learning: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            clearLastCommitLearning()
+        }
 
     private val composingText = StringBuilder()
     // Picks whose converted text stays in the composition until the whole
@@ -85,6 +93,18 @@ class ZhuyinSession(
     private var showFinalPage: Boolean = false
     private var lastCommittedWord = ""
     private var nextWordSuggestions: List<String> = emptyList()
+    // What the last commit recorded, so the first Backspace after it can take
+    // that learning back. Any later key, pick, caret move or reset drops it.
+    private var lastCommitLearning: LastCommitLearning? = null
+
+    private data class LastCommitLearning(
+        // The store calls made by the commit, in order, including next-word pairs.
+        val selections: List<Pair<String, String>>,
+        // The next-word context before the commit, restored by unlearnLastCommit.
+        val previousContext: String,
+        // The last word the commit learned; only this context is put back.
+        val lastLearnedWord: String
+    )
 
     private data class PendingPick(
         val reading: String,
@@ -145,6 +165,7 @@ class ZhuyinSession(
      * first-tone state is recomputed from the prefix before the new caret.
      */
     fun setSelection(start: Int, end: Int): SessionEdit? {
+        clearLastCommitLearning()
         val total = composing.length
         val safeStart = start.coerceIn(0, total)
         val safeEnd = end.coerceIn(0, total)
@@ -191,6 +212,7 @@ class ZhuyinSession(
      * and moves its own field caret, as Dynamic's `moveEditingCursor` does.
      */
     fun moveCaret(steps: Int): SessionEdit? {
+        clearLastCommitLearning()
         if (steps == 0) return null
         val (start, end) = composingSelectionInComposing()
         val anchor = if (steps > 0) end else start
@@ -257,6 +279,7 @@ class ZhuyinSession(
      * for a tone mark while nothing is composing, which Dynamic ignores.
      */
     fun type(symbol: String): SessionEdit? {
+        clearLastCommitLearning()
         if (symbol.length != 1 || (symbol[0] !in ZHUYIN_SYMBOLS && symbol[0] !in TONE_CHARS)) {
             return null
         }
@@ -290,6 +313,7 @@ class ZhuyinSession(
      * handling starts clean.
      */
     fun space(): SessionEdit? {
+        clearLastCommitLearning()
         if (composing.isEmpty()) {
             composingSelectionStart = 0
             composingSelectionEnd = 0
@@ -317,6 +341,7 @@ class ZhuyinSession(
      * preedit. `null` with nothing composing.
      */
     fun backspace(): SessionEdit? {
+        clearLastCommitLearning()
         if (composing.isEmpty()) return null
         val (start, end) = composingSelection()
         val atReadingStart = start == 0 && end == 0
@@ -350,7 +375,10 @@ class ZhuyinSession(
      *
      * An index outside [candidates] changes nothing.
      */
-    fun pick(index: Int): SessionEdit = pickInternal(index, recordLearning = true)
+    fun pick(index: Int): SessionEdit {
+        clearLastCommitLearning()
+        return pickInternal(index, recordLearning = true)
+    }
 
     /**
      * Confirms the highlighted candidate, or commits the raw Zhuyin when there
@@ -360,6 +388,7 @@ class ZhuyinSession(
      * newline cannot be learned across it, and returns `null`.
      */
     fun confirm(): SessionEdit? {
+        clearLastCommitLearning()
         if (composing.isEmpty()) {
             composingSelectionStart = 0
             composingSelectionEnd = 0
@@ -380,6 +409,7 @@ class ZhuyinSession(
      * moves the field caret. `null` with nothing composing.
      */
     fun commitRaw(): SessionEdit? {
+        clearLastCommitLearning()
         if (composing.isEmpty()) return null
         return commitRawEdit()
     }
@@ -394,6 +424,7 @@ class ZhuyinSession(
      * `learn = false` when the field loses focus. `null` with nothing composing.
      */
     fun finish(learn: Boolean = true): SessionEdit? {
+        clearLastCommitLearning()
         if (composing.isEmpty()) return null
         if (composingText.isEmpty()) return commitPending()
         val commit = StringBuilder()
@@ -420,6 +451,7 @@ class ZhuyinSession(
      * [nextWords] changes nothing.
      */
     fun pickNextWord(index: Int): SessionEdit {
+        clearLastCommitLearning()
         val word = nextWords.getOrNull(index) ?: return currentEdit()
         if (word in NextWordSuggestions.PUNCTUATION_FALLBACK) {
             lastCommittedWord = ""
@@ -446,11 +478,47 @@ class ZhuyinSession(
      * across the change. The displayed next words go with it.
      */
     fun forgetContext() {
+        clearLastCommitLearning()
         clearNextWordContext()
+    }
+
+    /**
+     * Takes back the learning of the last commit by one count for each
+     * (reading, word) and each next-word pair it recorded, removing the rows
+     * that reach zero. The last committed word goes back to the context from
+     * before the commit, so the word just unlearned does not start the next
+     * pair; a commit that ended the run (raw text, or a provisional or
+     * ineligible word) leaves the context empty.
+     *
+     * The record lasts until the next key, pick, caret move, reset or other
+     * call that changes state, so this returns false and changes nothing when
+     * that has happened or when the commit learned nothing (private, learning
+     * off, provisional or raw). Calling it twice undoes once.
+     */
+    fun unlearnLastCommit(): Boolean {
+        val record = lastCommitLearning ?: return false
+        lastCommitLearning = null
+        val current = store
+        if (current != null) {
+            for ((reading, word) in record.selections.asReversed()) {
+                try {
+                    current.unrecordSelection(reading, word)
+                } catch (error: Throwable) {
+                    onError(error)
+                }
+            }
+        }
+        sortedCandidateCache.clear()
+        if (lastCommittedWord.isNotEmpty() && lastCommittedWord == record.lastLearnedWord) {
+            lastCommittedWord = record.previousContext
+        }
+        showNextWordSuggestions()
+        return true
     }
 
     /** The word list or learning changed elsewhere; refresh what is shown. */
     fun invalidateCaches() {
+        clearLastCommitLearning()
         sortedCandidateCache.clear()
         userCandidateCache.clear()
         if (composingText.isNotEmpty()) {
@@ -465,6 +533,10 @@ class ZhuyinSession(
         nextWordSuggestions = emptyList()
     }
 
+    private fun clearLastCommitLearning() {
+        lastCommitLearning = null
+    }
+
     /**
      * Starts a new field: drops the composition and its candidates, forgets the
      * last committed word and its suggestions, and clears both candidate
@@ -472,6 +544,7 @@ class ZhuyinSession(
      * learned as a continuation of the old one.
      */
     fun reset() {
+        clearLastCommitLearning()
         resetToInitial()
         clearNextWordContext()
         sortedCandidateCache.clear()
@@ -540,17 +613,38 @@ class ZhuyinSession(
      * it now, so turning private or learning off before the commit wins. A pick
      * made while private is never learned and never becomes the next-word
      * context, even if personalization turns on before the commit.
+     *
+     * The store calls that succeeded are kept as the last commit's learning
+     * until the next session call, so [unlearnLastCommit] can take them back.
      */
     private fun recordPicks(picks: List<PendingPick>) {
+        val learned = mutableListOf<Pair<String, String>>()
+        // The context just before the first pick that actually recorded
+        // something; a private or unlearned pick clears the context first, so
+        // an older word is not brought back across it.
+        var previousContext: String? = null
+        var lastLearnedWord = ""
         for (pick in picks) {
             if (pick.recordLearning && !pick.provisional && pick.personalizedAtPick) {
-                wordSelected(pick.reading, pick.text, learnAllowed = pick.learnAllowed)
+                val context = wordSelected(
+                    pick.reading,
+                    pick.text,
+                    learnAllowed = pick.learnAllowed,
+                    learned
+                )
+                if (previousContext == null) previousContext = context
+                if (context != null) lastLearnedWord = pick.text
             } else {
                 // A provisional, unrecorded or private commit is not a context
                 // word, so the word before it must not suggest continuations
                 // across it.
                 clearNextWordContext()
             }
+        }
+        lastCommitLearning = if (learned.isEmpty()) {
+            null
+        } else {
+            LastCommitLearning(learned, previousContext.orEmpty(), lastLearnedWord)
         }
     }
 
@@ -720,28 +814,50 @@ class ZhuyinSession(
         composingSelectionEnd = composingSelectionStart
     }
 
-    private fun wordSelected(reading: String, word: String, learnAllowed: Boolean) {
+    /**
+     * Records the pick and its continuation, returning the next-word context
+     * from just before the first store call that succeeded, or `null` when
+     * nothing was recorded.
+     */
+    private fun wordSelected(
+        reading: String,
+        word: String,
+        learnAllowed: Boolean,
+        learned: MutableList<Pair<String, String>>
+    ): String? {
         if (!personalized) {
             clearNextWordContext()
-            return
+            return null
         }
         val current = store
+        var recordedFrom: String? = null
         if (learnAllowed && learning && current != null) {
+            val contextBefore = lastCommittedWord
             try {
                 current.recordSelection(reading, word)
-                learnContinuation(word, current)
+                learned.add(reading to word)
+                recordedFrom = contextBefore
+                learnContinuation(word, current)?.let(learned::add)
                 sortedCandidateCache.clear()
             } catch (error: Throwable) {
                 onError(error)
             }
         }
         lastCommittedWord = word.takeIf(NextWordSuggestions::eligible).orEmpty()
+        return recordedFrom
     }
 
-    private fun learnContinuation(word: String, current: UserDictionaryStore) {
+    private fun learnContinuation(
+        word: String,
+        current: UserDictionaryStore
+    ): Pair<String, String>? {
         val previous = lastCommittedWord
-        if (!NextWordSuggestions.eligible(previous) || !NextWordSuggestions.eligible(word)) return
-        current.recordSelection(NextWordSuggestions.learningKey(previous), word)
+        if (!NextWordSuggestions.eligible(previous) || !NextWordSuggestions.eligible(word)) {
+            return null
+        }
+        val reading = NextWordSuggestions.learningKey(previous)
+        current.recordSelection(reading, word)
+        return reading to word
     }
 
     private fun showNextWordSuggestions() {
