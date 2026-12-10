@@ -221,9 +221,32 @@ class ZhuyinSession(
     val selectedIndex: Int
         get() = selectedCandidateIndex
 
-    /** Suggestions for the word just committed, shown while nothing is composing. */
+    /**
+     * Suggestions for the word just committed, shown while nothing is
+     * composing. The punctuation fallback stands in until the bundled table or
+     * the learning store has a continuation. While the cache is empty it is
+     * looked up again on each read, so a table that finishes loading after the
+     * commit is picked up without another key.
+     */
     val nextWords: List<String>
-        get() = if (composing.isEmpty()) nextWordSuggestions else emptyList()
+        get() {
+            if (composing.isNotEmpty()) return emptyList()
+            if (nextWordSuggestions.isEmpty() &&
+                personalized &&
+                lastCommittedWord.isNotEmpty()
+            ) {
+                showNextWordSuggestions()
+            }
+            return if (nextWordSuggestions.isEmpty()) {
+                if (personalized && lastCommittedWord.isNotEmpty()) {
+                    NextWordSuggestions.PUNCTUATION_FALLBACK
+                } else {
+                    emptyList()
+                }
+            } else {
+                nextWordSuggestions
+            }
+        }
 
     /**
      * Types one Zhuyin symbol or tone mark. A symbol replaces the selection and
@@ -260,9 +283,11 @@ class ZhuyinSession(
     /**
      * First tone while the syllable before the caret has none, otherwise the
      * next candidate, wrapping round. The first-tone state comes from the
-     * prefix before the caret, so a caret moved back changes it. With nothing
-     * composing it clears the last committed word and returns `null`, so the
-     * host types a space and any outside-change handling starts clean.
+     * prefix before the caret, so a caret moved back changes it. With only
+     * converted text left it commits that text and records its picks, as
+     * [confirm] does. With nothing composing it clears the last committed word
+     * and returns `null`, so the host types a space and any outside-change
+     * handling starts clean.
      */
     fun space(): SessionEdit? {
         if (composing.isEmpty()) {
@@ -271,6 +296,7 @@ class ZhuyinSession(
             clearNextWordContext()
             return null
         }
+        if (composingText.isEmpty()) return commitPending()
         lastActionWasPick = false
         if (showFinalPage) {
             applyToneAtCaret(FIRST_TONE)
@@ -329,10 +355,17 @@ class ZhuyinSession(
     /**
      * Confirms the highlighted candidate, or commits the raw Zhuyin when there
      * is none. With converted text pending it commits that plus the highlighted
-     * candidate for the rest, like [finish]. `null` with nothing composing.
+     * candidate for the rest, like [finish]. With nothing composing it clears
+     * the last committed word, as [space] does, so a next-word pick after the
+     * newline cannot be learned across it, and returns `null`.
      */
     fun confirm(): SessionEdit? {
-        if (composing.isEmpty()) return null
+        if (composing.isEmpty()) {
+            composingSelectionStart = 0
+            composingSelectionEnd = 0
+            clearNextWordContext()
+            return null
+        }
         if (convertedText.isNotEmpty()) return finish()
         if (selectedCandidateIndex in candidateChoices.indices) {
             return pickInternal(selectedCandidateIndex, recordLearning = true)
@@ -354,10 +387,11 @@ class ZhuyinSession(
     /**
      * Commits everything still composing: the pending converted text, then
      * picks the highlighted candidate until nothing is left, falling back to
-     * the raw Zhuyin. With only converted text left, it commits that and
-     * records its picks, as [commitRaw] does. The host calls this before a
-     * symbol, digit or punctuation, and with `learn = false` when the field
-     * loses focus. `null` with nothing composing.
+     * the raw Zhuyin only when there is none. A provisional candidate is
+     * committed like any other, as [confirm] does. With only converted text
+     * left, it commits that and records its picks, as [commitRaw] does. The
+     * host calls this before a symbol, digit or punctuation, and with
+     * `learn = false` when the field loses focus. `null` with nothing composing.
      */
     fun finish(learn: Boolean = true): SessionEdit? {
         if (composing.isEmpty()) return null
@@ -365,7 +399,7 @@ class ZhuyinSession(
         val commit = StringBuilder()
         while (composingText.isNotEmpty()) {
             val choice = candidateChoices.getOrNull(selectedCandidateIndex)
-            if (choice != null && !choice.isProvisional) {
+            if (choice != null) {
                 val previousLength = composingText.length
                 val edit = pickInternal(selectedCandidateIndex, recordLearning = learn)
                 commit.append(edit.commit)
@@ -718,7 +752,6 @@ class ZhuyinSession(
                 it.getLearnedCandidates(listOf(NextWordSuggestions.learningKey(previous)))
             }
             NextWordSuggestions.suggest(previous, learned, lexicon.nextWords(previous))
-                .ifEmpty { NextWordSuggestions.PUNCTUATION_FALLBACK }
         } else {
             emptyList()
         }
