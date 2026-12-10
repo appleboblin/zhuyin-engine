@@ -151,7 +151,8 @@ class ZhuyinSessionBundledTest {
         assertEquals(texts.size, texts.distinct().size)
 
         val firstSyllableWords = candidates.filter {
-            it.reading == "ㄨㄛˇ" && it.text.codePointCount(0, it.text.length) > 1
+            it.reading == "ㄨㄛˇ" && !it.nearMatch &&
+                it.text.codePointCount(0, it.text.length) > 1
         }
         assertTrue("expected first-syllable words, got $texts", firstSyllableWords.isNotEmpty())
         assertTrue(firstSyllableWords.all { it.text.startsWith("我") })
@@ -233,7 +234,10 @@ class ZhuyinSessionBundledTest {
         val near = candidates.drop(firstNear)
         val nearTexts = near.map { it.text }
         val prefixWords = sharedLexicon.prefixCandidates("ㄨ", 200).toSet()
-        assertTrue(near.all { it.reading == "ㄨㄛˇ" && it.start == 0 && it.end == 3 })
+        assertTrue(candidates.take(firstNear).none { it.nearMatch })
+        assertTrue(near.all {
+            it.nearMatch && it.reading == "ㄨㄛˇ" && it.start == 0 && it.end == 3
+        })
         assertTrue(near.all { it.text in prefixWords })
         for (nearText in nearTexts) {
             assertEquals(nearText, texts.indexOf(nearText), texts.lastIndexOf(nearText))

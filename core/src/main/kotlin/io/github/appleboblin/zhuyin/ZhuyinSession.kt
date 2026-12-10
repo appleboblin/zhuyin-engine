@@ -244,7 +244,8 @@ class ZhuyinSession(
                 reading = choice.reading,
                 start = convertedText.length + choice.start,
                 end = convertedText.length + choice.end,
-                provisional = choice.isProvisional
+                provisional = choice.isProvisional,
+                nearMatch = choice.isNearMatch
             )
         }
 
@@ -580,7 +581,9 @@ class ZhuyinSession(
                 start = choice.start,
                 text = selection.committedText,
                 provisional = choice.isProvisional,
-                recordLearning = recordLearning,
+                // A near match is a mistype correction: it is never learned,
+                // neither as a pick nor as the word before a next-word pair.
+                recordLearning = recordLearning && !choice.isNearMatch,
                 learnAllowed = personalized && learning,
                 personalizedAtPick = personalized
             )
@@ -696,11 +699,13 @@ class ZhuyinSession(
     /**
      * Adds Gboard's later candidate groups after the ones the composition
      * found: more words whose reading starts with [raw], then every character
-     * for the first syllable, then the first syllable's words. Each entry
-     * stays at its first place and the list is capped. A first-syllable
-     * character's or word's span covers only that syllable, so picking it
-     * leaves the rest of the reading composing; the words for the whole
-     * reading cover [raw]. Near matches are a later change.
+     * for the first syllable, then the first syllable's words, and finally the
+     * near matches whose reading starts like the first symbol typed but not
+     * like the whole first syllable. Each entry stays at its first place and
+     * the list is capped. Every added entry's span covers only the first
+     * syllable, so picking it leaves the rest of the reading composing; the
+     * words for the whole reading cover [raw]. A near match is a mistype
+     * correction, so picking one never learns it.
      */
     private fun expandedCandidates(
         base: List<CandidateChoice>,
@@ -733,6 +738,23 @@ class ZhuyinSession(
                     if (word.codePointCount(0, word.length) == 1) continue
                     if (seen.add(word)) {
                         choices.add(CandidateChoice(word, firstReading, 0, first.end))
+                    }
+                }
+            }
+            if (choices.size < MAX_CANDIDATE_COUNT) {
+                val firstSymbol = firstReading.substring(0, 1)
+                for (word in getSortedPrefixCandidates(firstSymbol)) {
+                    if (choices.size >= MAX_CANDIDATE_COUNT) break
+                    if (seen.add(word)) {
+                        choices.add(
+                            CandidateChoice(
+                                word,
+                                firstReading,
+                                0,
+                                first.end,
+                                isNearMatch = true
+                            )
+                        )
                     }
                 }
             }

@@ -24,6 +24,7 @@ class ZhuyinSessionTest {
         var lastPrefixLimit = 0
             private set
         val lookups = mutableListOf<String>()
+        val prefixLookups = mutableListOf<String>()
         private val nextByPrevious = next.toMutableMap()
 
         fun setCandidates(reading: String, values: List<String>) {
@@ -42,6 +43,7 @@ class ZhuyinSessionTest {
         override fun prefixCandidates(prefix: String, limit: Int): List<String> {
             lastPrefix = prefix
             lastPrefixLimit = limit
+            prefixLookups += prefix
             return prefixes[prefix].orEmpty().take(limit)
         }
 
@@ -1464,7 +1466,9 @@ class ZhuyinSessionTest {
     fun nearMatchesComeLastAfterEveryAddedGroupAndReplaceOnlyTheFirstSyllable() {
         val lexicon = FakeLexicon(
             readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
                 "ㄨㄛˇ" to listOf("我", "婐"),
+                "ㄇㄣ" to emptyList(),
                 "ㄨㄛˇㄇㄣˊ" to listOf("我們"),
                 "ㄇㄣˊ" to listOf("們")
             ),
@@ -1488,10 +1492,14 @@ class ZhuyinSessionTest {
         )
         assertTrue(
             session.candidates.takeLast(4).all {
-                it.reading == "ㄨㄛˇ" && it.start == 0 && it.end == 3
+                it.nearMatch && it.reading == "ㄨㄛˇ" && it.start == 0 && it.end == 3
             }
         )
-        assertEquals("ㄨ", lexicon.lastPrefix)
+        assertTrue(session.candidates.dropLast(4).none { it.nearMatch })
+        assertTrue(
+            "expected a ㄨ prefix lookup, got ${lexicon.prefixLookups}",
+            "ㄨ" in lexicon.prefixLookups
+        )
 
         assertEquals(SessionEdit("", "無ㄇㄣˊ", 4, 4, 1), session.pickText("無"))
         assertEquals("ㄇㄣˊ", session.composing.drop(session.convertedLength))
@@ -1502,7 +1510,9 @@ class ZhuyinSessionTest {
     fun pickingANearMatchIsNeverLearned() {
         val lexicon = FakeLexicon(
             readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
                 "ㄨㄛˇ" to listOf("我", "婐"),
+                "ㄇㄣ" to emptyList(),
                 "ㄨㄛˇㄇㄣˊ" to listOf("我們"),
                 "ㄇㄣˊ" to listOf("們")
             ),
@@ -1532,7 +1542,9 @@ class ZhuyinSessionTest {
         val nearWords = (0 until 300).map { "近$it" }
         val lexicon = FakeLexicon(
             readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
                 "ㄨㄛˇ" to listOf("我", "婐"),
+                "ㄇㄣ" to emptyList(),
                 "ㄨㄛˇㄇㄣˊ" to listOf("我們")
             ),
             prefixes = mutableMapOf("ㄨ" to listOf("我", "我們") + nearWords)
