@@ -2281,4 +2281,273 @@ class ZhuyinSessionTest {
         assertFalse(session.unlearnLastCommit())
         assertEquals(0, store.learningEntryCount())
     }
+
+    @Test
+    fun alternativesComeFromTheLastSymbolsNeighboursTonesAndDroppedSymbol() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
+                "ㄨㄛˇ" to listOf("我"),
+                "ㄏㄣ" to emptyList(),
+                "ㄏㄣˇ" to listOf("很"),
+                "ㄏㄟˇ" to listOf("黑"),
+                "ㄏㄤˇ" to listOf("航"),
+                "ㄏㄢˇ" to listOf("喊"),
+                "ㄏㄣˋ" to listOf("恨"),
+                "ㄏㄠ" to emptyList(),
+                "ㄏㄠˇ" to listOf("好")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄨㄛˇㄏㄣˇㄏㄠˇ")
+
+        val first = requireNotNull(session.alternativeReadings())
+        assertEquals("ㄨㄛˇ", first.reading)
+        assertEquals(0, first.start)
+        assertEquals(3, first.end)
+        assertEquals("ㄨㄛˇ", first.readings.first())
+
+        val second = requireNotNull(session.alternativeReadings(1))
+        assertEquals("ㄏㄣˇ", second.reading)
+        assertEquals(3, second.start)
+        assertEquals(6, second.end)
+        assertEquals(
+            listOf("ㄏㄣˇ", "ㄏㄟˇ", "ㄏㄤˇ", "ㄏㄢˇ", "ㄏㄣˋ"),
+            second.readings
+        )
+
+        assertNull(session.alternativeReadings(3))
+    }
+
+    @Test
+    fun theSyllableAsTypedComesFirstAndToOneSymbolDroppedComesFromTheLastSymbol() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
+                "ㄨㄛˇ" to listOf("我"),
+                "ㄨ" to listOf("無", "五")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄨㄛˇ")
+
+        assertEquals(
+            listOf("ㄨㄛˇ", "ㄨ"),
+            requireNotNull(session.alternativeReadings()).readings
+        )
+    }
+
+    @Test
+    fun choosingAnAlternativeShowsOnlyThatSyllablesCandidates() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
+                "ㄨㄛˇ" to listOf("我"),
+                "ㄨ" to listOf("無", "五"),
+                "ㄇㄣ" to emptyList(),
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們"),
+                "ㄇㄣˊ" to listOf("們")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        assertTrue(session.chooseAlternative(0, "ㄨ"))
+        assertEquals("ㄨ", session.chosenAlternative)
+        assertEquals(listOf("無", "五"), session.candidates.map { it.text })
+        assertTrue(
+            session.candidates.all {
+                it.reading == "ㄨ" && it.start == 0 && it.end == 3 && it.alternative
+            }
+        )
+
+        assertEquals(SessionEdit("", "無ㄇㄣˊ", 4, 4, 1), session.pick(0))
+        assertEquals("無ㄇㄣˊ", session.composing)
+        assertEquals(1, session.convertedLength)
+        assertNull(session.chosenAlternative)
+    }
+
+    @Test
+    fun aPickUnderAnAlternativeIsNeverLearned() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
+                "ㄨㄛˇ" to listOf("我"),
+                "ㄨ" to listOf("無"),
+                "ㄇㄣ" to emptyList(),
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們"),
+                "ㄇㄣˊ" to listOf("們")
+            )
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+        assertTrue(session.chooseAlternative(0, "ㄨ"))
+
+        session.pick(0)
+        assertEquals(SessionEdit("無們", "", 0, 0), session.pick(0))
+
+        assertEquals(
+            listOf("ㄇㄣˊ" to "們"),
+            store.getLearning().map { it.reading to it.word }
+        )
+        assertTrue(store.getLearning().none { it.word == "無" })
+        assertTrue(store.getLearning().none { it.reading.startsWith("@next:無") })
+    }
+
+    @Test
+    fun aFullPickUnderAnAlternativeIsNotLearnedAndLeavesNoNextWord() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
+                "ㄨㄛˇ" to listOf("我"),
+                "ㄨ" to listOf("無")
+            ),
+            next = mapOf("無" to listOf("線"))
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄨㄛˇ")
+        assertTrue(session.chooseAlternative(0, "ㄨ"))
+
+        assertEquals(SessionEdit("無", "", 0, 0), session.pick(0))
+
+        assertEquals(0, store.learningEntryCount())
+        assertTrue(session.nextWords.isEmpty())
+    }
+
+    @Test
+    fun singleCharactersOnlyFiltersTheCandidatesAndKeepsPicksAligned() {
+        val lexicon = FakeLexicon(mutableMapOf("ㄅㄧˇ" to listOf("比", "比較", "筆")))
+        val session = session(lexicon)
+        session.typeReading("ㄅㄧˇ")
+        assertEquals(listOf("比", "比較", "筆"), session.candidates.map { it.text })
+
+        session.singleCharactersOnly = true
+
+        assertEquals(listOf("比", "筆"), session.candidates.map { it.text })
+        assertEquals(SessionEdit("筆", ""), session.pick(1))
+        assertEquals("", session.composing)
+    }
+
+    @Test
+    fun clearingOrChangingTheReadingDropsTheAlternative() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
+                "ㄨㄛˇ" to listOf("我"),
+                "ㄨ" to listOf("無"),
+                "ㄇㄣ" to emptyList(),
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們"),
+                "ㄇㄣˊ" to listOf("們")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+        val normal = session.candidates.map { it.text }
+
+        assertTrue(session.chooseAlternative(0, "ㄨ"))
+        assertTrue(session.candidates.map { it.text } != normal)
+
+        session.clearAlternative()
+        assertNull(session.chosenAlternative)
+        assertEquals(normal, session.candidates.map { it.text })
+
+        assertTrue(session.chooseAlternative(0, "ㄨ"))
+        assertTrue(session.chooseAlternative(0, "ㄨㄛˇ"))
+        assertNull(session.chosenAlternative)
+        assertEquals(normal, session.candidates.map { it.text })
+
+        assertTrue(session.chooseAlternative(0, "ㄨ"))
+        session.type("ㄏ")
+        assertNull(session.chosenAlternative)
+
+        session.backspace()
+        assertTrue(session.chooseAlternative(0, "ㄨ"))
+        session.backspace()
+        assertNull(session.chosenAlternative)
+    }
+
+    @Test
+    fun theDefaultSyllableIsTheFirstNotYetConvertedAndACallCanChooseAnother() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
+                "ㄨㄛˇ" to listOf("我"),
+                "ㄏㄣ" to emptyList(),
+                "ㄏㄣˇ" to listOf("很"),
+                "ㄏㄠ" to emptyList(),
+                "ㄏㄠˇ" to listOf("好")
+            )
+        )
+        val session = session(lexicon)
+        session.typeReading("ㄨㄛˇㄏㄣˇㄏㄠˇ")
+
+        assertEquals("ㄨㄛˇ", requireNotNull(session.alternativeReadings()).reading)
+        assertEquals("ㄏㄣˇ", requireNotNull(session.alternativeReadings(1)).reading)
+
+        assertEquals("", session.pickText("我").commit)
+        assertEquals("我ㄏㄣˇㄏㄠˇ", session.composing)
+        val next = requireNotNull(session.alternativeReadings())
+        assertEquals("ㄏㄣˇ", next.reading)
+        assertEquals(1, next.start)
+        assertEquals(4, next.end)
+    }
+
+    @Test
+    fun pickingAnAlternativeForALaterSyllableConvertsOnlyThatSyllable() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
+                "ㄨㄛˇ" to listOf("我"),
+                "ㄏㄣ" to emptyList(),
+                "ㄏㄣˇ" to listOf("很"),
+                "ㄏㄟˇ" to listOf("黑"),
+                "ㄏㄠ" to emptyList(),
+                "ㄏㄠˇ" to listOf("好")
+            )
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄨㄛˇㄏㄣˇㄏㄠˇ")
+        assertTrue(session.chooseAlternative(1, "ㄏㄟˇ"))
+
+        assertEquals(SessionEdit("ㄨㄛˇ黑", "ㄏㄠˇ", 3, 3), session.pick(0))
+        assertEquals("ㄏㄠˇ", session.composing)
+        assertEquals(0, session.convertedLength)
+
+        assertEquals(SessionEdit("好", "", 0, 0), session.pick(0))
+        assertEquals(
+            setOf("ㄏㄠˇ" to "好"),
+            store.getLearning().map { it.reading to it.word }.toSet()
+        )
+    }
+
+    @Test
+    fun alternativesDoNotReadTheWholeLearningTableOrUsePrefixLookups() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
+                "ㄨㄛˇ" to listOf("我"),
+                "ㄏㄣ" to emptyList(),
+                "ㄏㄣˇ" to listOf("很"),
+                "ㄏㄟˇ" to listOf("黑"),
+                "ㄏㄠ" to emptyList(),
+                "ㄏㄠˇ" to listOf("好")
+            )
+        )
+        val store = LearningReadCountingStore()
+        store.recordSelection("ㄨㄛˇㄋㄜ˙", "我呢")
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄨㄛˇㄏㄣˇㄏㄠˇ")
+        lexicon.prefixLookups.clear()
+
+        session.alternativeReadings(0)
+        session.alternativeReadings(1)
+        assertTrue(session.chooseAlternative(1, "ㄏㄟˇ"))
+        session.candidates
+
+        assertEquals(0, store.getLearningCalls)
+        assertTrue("prefix lookups: ${lexicon.prefixLookups}", lexicon.prefixLookups.isEmpty())
+    }
 }
