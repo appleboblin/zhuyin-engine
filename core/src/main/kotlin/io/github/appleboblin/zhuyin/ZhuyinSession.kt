@@ -671,12 +671,49 @@ class ZhuyinSession(
             wordByWord = correctingWordByWord,
             candidatesForReading = ::getSortedCandidates
         )
-        candidateChoices = match?.choices.orEmpty()
+        candidateChoices = expandedCandidates(match?.choices.orEmpty(), raw)
         selectedCandidateIndex = when {
             candidateChoices.isEmpty() -> -1
             resetSelection || selectedCandidateIndex !in candidateChoices.indices -> 0
             else -> selectedCandidateIndex
         }
+    }
+
+    /**
+     * Adds Gboard's later candidate groups after the ones the composition
+     * found: more words whose reading starts with [raw], then every character
+     * for the first syllable. Each entry stays at its first place and the list
+     * is capped. A first-syllable character's span covers only that syllable,
+     * so picking it leaves the rest of the reading composing; the words cover
+     * the whole reading. Near matches are a later change.
+     */
+    private fun expandedCandidates(
+        base: List<CandidateChoice>,
+        raw: String
+    ): List<CandidateChoice> {
+        val choices = base.distinctBy { it.text }.toMutableList()
+        val seen = choices.mapTo(mutableSetOf()) { it.text }
+        val segments = splitSegments(raw)
+        if (segments.size > 1 && choices.size < MAX_CANDIDATE_COUNT) {
+            for (word in lexicon.prefixCandidates(raw, MAX_CANDIDATE_COUNT)) {
+                if (choices.size >= MAX_CANDIDATE_COUNT) break
+                if (seen.add(word)) {
+                    choices.add(CandidateChoice(word, raw, 0, raw.length))
+                }
+            }
+            val first = segments.first()
+            val firstReading = raw.substring(0, first.end)
+            if (choices.size < MAX_CANDIDATE_COUNT) {
+                for (word in getSortedCandidates(firstReading)) {
+                    if (choices.size >= MAX_CANDIDATE_COUNT) break
+                    if (word.codePointCount(0, word.length) != 1) continue
+                    if (seen.add(word)) {
+                        choices.add(CandidateChoice(word, firstReading, 0, first.end))
+                    }
+                }
+            }
+        }
+        return choices.take(MAX_CANDIDATE_COUNT)
     }
 
     private fun getSortedCandidates(raw: String): List<String> {
@@ -990,6 +1027,7 @@ class ZhuyinSession(
 
     private companion object {
         private const val PREFIX_CANDIDATE_LIMIT = 18
+        private const val MAX_CANDIDATE_COUNT = 200
         private const val CANDIDATE_CACHE_CAPACITY = 128
         private const val NEUTRAL_PARTICLES = 2
         private const val NEUTRAL_PARTICLE_SLOT = 2
