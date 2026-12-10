@@ -279,6 +279,20 @@ class SqliteUserDictionaryStore(
 
     override fun getLearning(): List<CandidateLearningEntry> = allLearning()
 
+    override fun getLearningForReadingPrefix(prefix: String): List<CandidateLearningEntry> {
+        if (prefix.isBlank()) return emptyList()
+
+        return readLearning(
+            "$COL_READING >= ? AND $COL_READING < ? AND $COL_READING NOT LIKE ?",
+            arrayOf(
+                prefix,
+                prefix + '\uFFFF',
+                "${UserDictionaryStore.NEXT_WORD_READING_PREFIX}%"
+            ),
+            "$COL_UPDATED_AT DESC, $COL_READING, $COL_WORD"
+        )
+    }
+
     override fun getLearningCounts(readings: List<String>): Map<String, Int> {
         val selectedReadings = readings.filter { it.isNotBlank() }.distinct()
         if (selectedReadings.isEmpty()) return emptyMap()
@@ -354,16 +368,23 @@ class SqliteUserDictionaryStore(
     override fun allEntries(): List<UserDictionaryEntry> =
         readEntries(null, null, "$COL_UPDATED_AT DESC, $COL_ID DESC")
 
-    override fun allLearning(): List<CandidateLearningEntry> {
+    override fun allLearning(): List<CandidateLearningEntry> =
+        readLearning(null, null, "$COL_UPDATED_AT DESC, $COL_READING, $COL_WORD")
+
+    private fun readLearning(
+        selection: String?,
+        selectionArgs: Array<String>?,
+        orderBy: String
+    ): List<CandidateLearningEntry> {
         val result = mutableListOf<CandidateLearningEntry>()
         learningDatabase.query(
             LEARNING_TABLE_NAME,
             arrayOf(COL_READING, COL_WORD, COL_COUNT, COL_UPDATED_AT),
+            selection,
+            selectionArgs,
             null,
             null,
-            null,
-            null,
-            "$COL_UPDATED_AT DESC, $COL_READING, $COL_WORD"
+            orderBy
         ).use { cursor ->
             val readingIndex = cursor.getColumnIndexOrThrow(COL_READING)
             val wordIndex = cursor.getColumnIndexOrThrow(COL_WORD)

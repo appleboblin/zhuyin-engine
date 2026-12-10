@@ -142,6 +142,17 @@ class InMemoryUserDictionaryStore(
 
     override fun getLearning(): List<CandidateLearningEntry> = allLearning()
 
+    override fun getLearningForReadingPrefix(prefix: String): List<CandidateLearningEntry> {
+        if (prefix.isBlank()) return emptyList()
+
+        return learning.values
+            .filter {
+                it.reading.startsWith(prefix) &&
+                    !it.reading.startsWith(UserDictionaryStore.NEXT_WORD_READING_PREFIX)
+            }
+            .sortedWith(LEARNING_NEWEST_FIRST)
+    }
+
     override fun getLearningCounts(readings: List<String>): Map<String, Int> {
         val selectedReadings = readings.filter { it.isNotBlank() }.distinct()
         if (selectedReadings.isEmpty()) return emptyMap()
@@ -196,11 +207,7 @@ class InMemoryUserDictionaryStore(
         entries.values.sortedWith(NEWEST_FIRST)
 
     override fun allLearning(): List<CandidateLearningEntry> =
-        learning.values.sortedWith(
-            compareByDescending<CandidateLearningEntry> { it.updatedAt }
-                .thenBy { it.reading }
-                .thenBy { it.word }
-        )
+        learning.values.sortedWith(LEARNING_NEWEST_FIRST)
 
     override fun applyImport(
         entries: List<UserDictionaryEntry>,
@@ -263,6 +270,10 @@ class InMemoryUserDictionaryStore(
         val NEWEST_FIRST: Comparator<UserDictionaryEntry> =
             compareByDescending<UserDictionaryEntry> { it.updatedAt }
                 .thenByDescending { it.id }
+        val LEARNING_NEWEST_FIRST: Comparator<CandidateLearningEntry> =
+            compareByDescending<CandidateLearningEntry> { it.updatedAt }
+                .thenBy { it.reading }
+                .thenBy { it.word }
     }
 }
 

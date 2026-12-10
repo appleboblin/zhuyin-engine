@@ -11,6 +11,7 @@ package io.github.appleboblin.zhuyin
 import java.nio.file.Files
 import java.nio.file.Path
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ZhuyinSessionBundledTest {
@@ -125,6 +126,103 @@ class ZhuyinSessionBundledTest {
         session.typeReading("ㄨㄛㄞㄋㄧ")
 
         assertEquals("我愛你", session.candidates.first().text)
+    }
+
+    @Test
+    fun longerReadingAddsMoreWordsAfterTodaysCandidates() {
+        val session = session()
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        val candidates = session.candidates
+        val texts = candidates.map { it.text }
+        assertEquals(
+            listOf("我們", "我", "婐", "我們的", "我們倆", "我們這一班"),
+            texts.take(6)
+        )
+        assertTrue("expected more than 6 candidates, got $texts", texts.size > 6)
+        assertEquals(
+            listOf(0, 0, 0, 0, 0, 0),
+            candidates.take(6).map { it.start }
+        )
+        assertEquals(
+            listOf(6, 3, 3, 6, 6, 6),
+            candidates.take(6).map { it.end }
+        )
+        assertEquals(texts.size, texts.distinct().size)
+
+        val firstSyllableWords = candidates.filter {
+            it.reading == "ㄨㄛˇ" && it.text.codePointCount(0, it.text.length) > 1
+        }
+        assertTrue("expected first-syllable words, got $texts", firstSyllableWords.isNotEmpty())
+        assertTrue(firstSyllableWords.all { it.text.startsWith("我") })
+        assertTrue(firstSyllableWords.all { it.start == 0 && it.end == 3 })
+        val firstWordIndex = candidates.indexOf(firstSyllableWords.first())
+        assertTrue(firstWordIndex > texts.indexOf("我"))
+        assertTrue(firstWordIndex > texts.indexOf("婐"))
+    }
+
+    @Test
+    fun incompleteLongerReadingKeepsItsCandidatesWithoutRepeats() {
+        val session = session()
+        session.typeReading("ㄨㄛˇㄇ")
+
+        val candidates = session.candidates
+        val texts = candidates.map { it.text }
+        assertEquals(
+            listOf(
+                "我媽", "我", "婐", "我們", "我嗎", "我沒",
+                "我媽媽", "我們的", "我沒有", "我們倆", "我們這一班"
+            ),
+            texts.take(11)
+        )
+        assertTrue("expected more than 11 candidates, got $texts", texts.size > 11)
+        assertEquals(texts.size, texts.distinct().size)
+        assertTrue(
+            "expected first-syllable words, got $texts",
+            candidates.any {
+                it.reading == "ㄨㄛˇ" && it.text.codePointCount(0, it.text.length) > 1
+            }
+        )
+    }
+
+    @Test
+    fun pickingAFirstSyllableCharacterFromTheLongerListKeepsTheRest() {
+        val session = session()
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        assertEquals(
+            SessionEdit("", "婐ㄇㄣˊ", 4, 4, 1),
+            session.pick(session.candidates.indexOfFirst { it.text == "婐" })
+        )
+        assertEquals("婐ㄇㄣˊ", session.composing)
+        assertEquals(1, session.convertedLength)
+        assertEquals("門", session.candidates.first().text)
+        assertEquals("婐門", session.pick(0).commit)
+    }
+
+    @Test
+    fun pickingTheFirstSyllableCharacterAloneLeavesTheRestComposing() {
+        val session = session()
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        assertEquals(
+            SessionEdit("", "婐ㄇㄣˊ", 4, 4, 1),
+            session.pick(session.candidates.indexOfFirst { it.text == "婐" })
+        )
+        assertEquals("婐ㄇㄣˊ", session.composing)
+        assertEquals("ㄇㄣˊ", session.composing.drop(session.convertedLength))
+    }
+
+    @Test
+    fun pickingAMoreWordsCandidateFromTheBundledListCommitsTheWholeReading() {
+        val session = session()
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        assertEquals(
+            "我們的",
+            session.pick(session.candidates.indexOfFirst { it.text == "我們的" }).commit
+        )
+        assertEquals("", session.composing)
     }
 
     private companion object {

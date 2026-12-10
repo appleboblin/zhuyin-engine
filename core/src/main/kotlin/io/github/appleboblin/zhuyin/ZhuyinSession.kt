@@ -61,7 +61,7 @@ class ZhuyinSession(
             if (field == value) return
             field = value
             clearLastCommitLearning()
-            sortedCandidateCache.clear()
+            clearSortedCandidateCaches()
             userCandidateCache.clear()
             clearNextWordContext()
             if (composingText.isNotEmpty()) refreshCandidates(resetSelection = false)
@@ -131,6 +131,15 @@ class ZhuyinSession(
         ): Boolean = size > CANDIDATE_CACHE_CAPACITY
     }
     private val userCandidateCache = object : LinkedHashMap<String, List<String>>(
+        CANDIDATE_CACHE_CAPACITY,
+        0.75f,
+        true
+    ) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, List<String>>?
+        ): Boolean = size > CANDIDATE_CACHE_CAPACITY
+    }
+    private val sortedPrefixCache = object : LinkedHashMap<String, List<String>>(
         CANDIDATE_CACHE_CAPACITY,
         0.75f,
         true
@@ -508,7 +517,7 @@ class ZhuyinSession(
                 }
             }
         }
-        sortedCandidateCache.clear()
+        clearSortedCandidateCaches()
         if (lastCommittedWord.isNotEmpty() && lastCommittedWord == record.lastLearnedWord) {
             lastCommittedWord = record.previousContext
         }
@@ -519,7 +528,7 @@ class ZhuyinSession(
     /** The word list or learning changed elsewhere; refresh what is shown. */
     fun invalidateCaches() {
         clearLastCommitLearning()
-        sortedCandidateCache.clear()
+        clearSortedCandidateCaches()
         userCandidateCache.clear()
         if (composingText.isNotEmpty()) {
             refreshCandidates(resetSelection = false)
@@ -533,13 +542,18 @@ class ZhuyinSession(
         nextWordSuggestions = emptyList()
     }
 
+    private fun clearSortedCandidateCaches() {
+        sortedCandidateCache.clear()
+        sortedPrefixCache.clear()
+    }
+
     private fun clearLastCommitLearning() {
         lastCommitLearning = null
     }
 
     /**
      * Starts a new field: drops the composition and its candidates, forgets the
-     * last committed word and its suggestions, and clears both candidate
+     * last committed word and its suggestions, and clears the candidate
      * caches, as Dynamic's `onStartInput` does. A pick in the new field is not
      * learned as a continuation of the old one.
      */
@@ -547,7 +561,7 @@ class ZhuyinSession(
         clearLastCommitLearning()
         resetToInitial()
         clearNextWordContext()
-        sortedCandidateCache.clear()
+        clearSortedCandidateCaches()
         userCandidateCache.clear()
     }
 
@@ -671,12 +685,59 @@ class ZhuyinSession(
             wordByWord = correctingWordByWord,
             candidatesForReading = ::getSortedCandidates
         )
-        candidateChoices = match?.choices.orEmpty()
+        candidateChoices = expandedCandidates(match?.choices.orEmpty(), raw)
         selectedCandidateIndex = when {
             candidateChoices.isEmpty() -> -1
             resetSelection || selectedCandidateIndex !in candidateChoices.indices -> 0
             else -> selectedCandidateIndex
         }
+    }
+
+    /**
+     * Adds Gboard's later candidate groups after the ones the composition
+     * found: more words whose reading starts with [raw], then every character
+     * for the first syllable, then the first syllable's words. Each entry
+     * stays at its first place and the list is capped. A first-syllable
+     * character's or word's span covers only that syllable, so picking it
+     * leaves the rest of the reading composing; the words for the whole
+     * reading cover [raw]. Near matches are a later change.
+     */
+    private fun expandedCandidates(
+        base: List<CandidateChoice>,
+        raw: String
+    ): List<CandidateChoice> {
+        val choices = base.distinctBy { it.text }.toMutableList()
+        val seen = choices.mapTo(mutableSetOf()) { it.text }
+        val segments = splitSegments(raw)
+        if (segments.size > 1 && choices.size < MAX_CANDIDATE_COUNT) {
+            for (word in lexicon.prefixCandidates(raw, MAX_CANDIDATE_COUNT)) {
+                if (choices.size >= MAX_CANDIDATE_COUNT) break
+                if (seen.add(word)) {
+                    choices.add(CandidateChoice(word, raw, 0, raw.length))
+                }
+            }
+            val first = segments.first()
+            val firstReading = raw.substring(0, first.end)
+            if (choices.size < MAX_CANDIDATE_COUNT) {
+                for (word in getSortedCandidates(firstReading)) {
+                    if (choices.size >= MAX_CANDIDATE_COUNT) break
+                    if (word.codePointCount(0, word.length) != 1) continue
+                    if (seen.add(word)) {
+                        choices.add(CandidateChoice(word, firstReading, 0, first.end))
+                    }
+                }
+            }
+            if (choices.size < MAX_CANDIDATE_COUNT) {
+                for (word in getSortedPrefixCandidates(firstReading)) {
+                    if (choices.size >= MAX_CANDIDATE_COUNT) break
+                    if (word.codePointCount(0, word.length) == 1) continue
+                    if (seen.add(word)) {
+                        choices.add(CandidateChoice(word, firstReading, 0, first.end))
+                    }
+                }
+            }
+        }
+        return choices.take(MAX_CANDIDATE_COUNT)
     }
 
     private fun getSortedCandidates(raw: String): List<String> {
@@ -710,6 +771,68 @@ class ZhuyinSession(
         ).also {
             sortedCandidateCache[raw] = it
         }
+    }
+
+    /**
+     * The strip's ranking for words whose reading starts with [prefix]: the
+     * user's own entries and learned words first, then the dictionary's prefix
+     * order. Learning can sit on any longer reading that starts with the
+     * prefix, as when the word was picked as a whole phrase elsewhere.
+     */
+    private fun getSortedPrefixCandidates(prefix: String): List<String> {
+        sortedPrefixCache[prefix]?.let { return it }
+        val dictionaryCandidates = lexicon.prefixCandidates(prefix, MAX_CANDIDATE_COUNT)
+        if (!personalized) {
+            sortedPrefixCache[prefix] = dictionaryCandidates
+            return dictionaryCandidates
+        }
+
+        val userCandidates = userCandidatesForKey(prefix)
+        val learned = learnedCandidatesForPrefix(prefix)
+        if (dictionaryCandidates.isEmpty() &&
+            userCandidates.isEmpty() &&
+            learned.second.isEmpty()
+        ) {
+            sortedPrefixCache[prefix] = emptyList()
+            return emptyList()
+        }
+        return CandidateRanking.order(
+            manualCandidates = userCandidates,
+            dictionaryCandidates = dictionaryCandidates,
+            learnedCounts = learned.first,
+            learnedCandidates = learned.second
+        ).also {
+            sortedPrefixCache[prefix] = it
+        }
+    }
+
+    /**
+     * The learned words on readings that start with [prefix], with the same
+     * counts and order the store gives an exact-reading lookup: the count
+     * first, then the newest, then the word.
+     */
+    private fun learnedCandidatesForPrefix(
+        prefix: String
+    ): Pair<Map<String, Int>, List<String>> {
+        val entries = storeOrDefault<List<CandidateLearningEntry>>(emptyList()) {
+            it.getLearningForReadingPrefix(prefix)
+        }
+        if (entries.isEmpty()) return emptyMap<String, Int>() to emptyList()
+
+        val counts = mutableMapOf<String, Int>()
+        val updatedAt = mutableMapOf<String, Long>()
+        for (entry in entries) {
+            counts[entry.word] = ((counts[entry.word] ?: 0).toLong() + entry.count)
+                .coerceAtMost(Int.MAX_VALUE.toLong())
+                .toInt()
+            updatedAt[entry.word] = maxOf(updatedAt[entry.word] ?: 0L, entry.updatedAt)
+        }
+        val words = counts.keys.sortedWith(
+            compareByDescending<String> { counts[it] ?: 0 }
+                .thenByDescending { updatedAt[it] ?: 0L }
+                .thenBy { it }
+        )
+        return counts to words
     }
 
     private fun userCandidatesForKey(raw: String): List<String> {
@@ -838,7 +961,7 @@ class ZhuyinSession(
                 learned.add(reading to word)
                 recordedFrom = contextBefore
                 learnContinuation(word, current)?.let(learned::add)
-                sortedCandidateCache.clear()
+                clearSortedCandidateCaches()
             } catch (error: Throwable) {
                 onError(error)
             }
@@ -990,6 +1113,7 @@ class ZhuyinSession(
 
     private companion object {
         private const val PREFIX_CANDIDATE_LIMIT = 18
+        private const val MAX_CANDIDATE_COUNT = 200
         private const val CANDIDATE_CACHE_CAPACITY = 128
         private const val NEUTRAL_PARTICLES = 2
         private const val NEUTRAL_PARTICLE_SLOT = 2

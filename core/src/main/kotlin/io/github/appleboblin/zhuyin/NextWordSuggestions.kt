@@ -12,7 +12,7 @@ internal object NextWordSuggestions {
     /** Shown after a committed word when nothing else can be predicted. */
     val PUNCTUATION_FALLBACK = listOf("，", "。", "！", "？")
 
-    fun learningKey(word: String) = "@next:$word"
+    fun learningKey(word: String) = UserDictionaryStore.NEXT_WORD_READING_PREFIX + word
     fun eligible(word: String): Boolean = word.length in 1..64 && word.all {
         it in '㐀'..'鿿'
     }
