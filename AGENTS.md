@@ -1,17 +1,28 @@
 # AGENTS.md: appleboblin/zhuyin-engine
 
-This is the Zhuyin engine for the owner's keyboard app: a standalone Kotlin library taken from Dynamic Zhuyin Keyboard, with no Android UI. `core` is pure Kotlin/JVM; `android` will hold the Android storage adapter. The keyboard that uses it is `appleboblin/HeliBoard` (`~/github/HeliBoard`).
+This repo is the Zhuyin engine for the owner's keyboard: Dynamic Zhuyin Keyboard's engine as a Kotlin library, with no keyboard UI.
+- `core` is pure Kotlin/JVM.
+- `android` holds the SQLite store.
+- `bench` is the command-line benchmark.
 
-The plan, its phases and the issues for each phase live in the owner's planning repo, `appleboblin/zhuyin-keyboard` (`~/github/zhuyin-keyboard`): read `docs/heliboard/PLAN.md` there before design work.
+The keyboard that uses it is `appleboblin/HeliBoard` (`~/github/HeliBoard`), through a git submodule.
+
+The plans, and the issues that span both code repos, live in the owner's planning repo, `appleboblin/zhuyin-keyboard` (`~/github/zhuyin-keyboard`). Before design work, read `docs/heliboard/PLAN.md` there, along with its `GLOSSARY.md` for the words to use and its `docs/adr/`.
 
 ## Licence
 
-The code is Apache-2.0 (`LICENSE`). Dictionary data keeps its own upstream licences as listed in `NOTICE`: CC-CEDICT (CC BY-SA 4.0), McBopomofo (MIT) and libtabe's BSD-style notices for the phrase readings. Keep their licence files with any copy. `NOTICE` records where the engine and data come from; update it when adding third-party code or data.
+The code is Apache-2.0 (`LICENSE`). The dictionary data keeps its own licences, listed in `NOTICE`:
+- CC-CEDICT (CC BY-SA 4.0);
+- McBopomofo (MIT);
+- libtabe's BSD-style notices.
+
+Their licence files in `data/` are copied word for word: never edit them. Update `NOTICE` whenever third-party code or data is added.
 
 ## Building and testing
 
-- `nix develop` gives the toolchain: JDK 17, Android SDK platform 37.0 and build-tools 36.0.0.
-- `./gradlew build test` builds both modules and runs the tests, as CI does.
+- `nix develop` gives the toolchain: JDK 17, Android SDK platform 37 and build-tools 36.0.0.
+- `./gradlew build test` builds every module and runs the tests, as CI does.
+- `./gradlew :bench:run --args="bench/phrases.tsv"` runs the benchmark on the seed phrases.
 
 ## Source project
 
@@ -25,7 +36,7 @@ Never open PRs, issues or comments on `RaibowSky/dynamic-zhuyin-keyboard`. Anyth
 
 ## Git workflow
 
-- Never commit or push to `main`. Every change goes through a pull request into `main`, on a branch named for it in kebab case, e.g. `project-setup`: `gh pr create --repo appleboblin/zhuyin-engine --base main`. Pushing the branch is fine when asked.
+- Never commit or push to `main`. Every change goes through a pull request into `main`, on a branch named for it in kebab case, e.g. `unlearn-last-commit`: `gh pr create --repo appleboblin/zhuyin-engine --base main`. Pushing the branch is fine when asked.
 - Never run force pushes or history rewrites (`reset --hard`, `rebase`, `commit --amend`, `filter-*`), or commands that throw away uncommitted work (`clean -f`, `checkout -f`/`--`, `restore`). Print the exact command for the owner to run and say why it's needed.
 
 ## Commit and PR style
@@ -33,7 +44,7 @@ Never open PRs, issues or comments on `RaibowSky/dynamic-zhuyin-keyboard`. Anyth
 Write for someone who knows the keyboard but hasn't read the plans or the code.
 
 - PRs are squash-merged. The PR title and description become the commit message, and GitHub adds "(#N)" to the title, so the owner can merge on GitHub without editing anything.
-- PR title: a short, plain summary of what changed, e.g. "Add the Gradle project".
+- PR title: a short, plain summary of what changed, e.g. "Unlearn the last commit's learning".
 - PR description: a few short bullets, one per change, saying what changed and why in plain words. Say what was tested and what wasn't. No headings, no diff blocks: GitHub already shows the changes.
 - When more than one model built or fixed a PR, one bullet in its description says so in plain words, followed by what each one changed, e.g. "Built by DeepSeek V4.1 Flash from issue #2; reviewed and fixed by Claude Opus 5.5". Add your own bullets; another model's bullets stay as it wrote them, apart from facts that have gone stale.
 - Commits on the branch follow the same style: a short summary line and an optional bullet body, then the credit lines below.

@@ -1,71 +1,71 @@
 # Notices
 
-This repository is the standalone Zhuyin (Bopomofo) engine for the owner's
-keyboard. It is Apache-2.0; see `LICENSE`.
+zhuyin-engine is the Zhuyin engine for the owner's keyboard, as a standalone
+Kotlin library. Its code is Apache-2.0; see `LICENSE`. This file lists the
+third-party code and data it contains and where each came from.
 
-## Engine
+## Code: Dynamic Zhuyin Keyboard
 
-The engine is taken from Dynamic Zhuyin Keyboard v1.4.0.
+Most of the engine is ported from Dynamic Zhuyin Keyboard.
 
-- Source project: Dynamic Zhuyin Keyboard
 - Repository: https://github.com/RaibowSky/dynamic-zhuyin-keyboard
-- Version: v1.4.0
+- Version: v1.4.0, commit `f68e9e88a9f4cd27e21344e901505997ca58afde`
 - Licence: Apache License 2.0
 - Copyright: © 2026 Rainbow Sky
-- Upstream commit: `f68e9e88a9f4cd27e21344e901505997ca58afde`
 
-The ported source files are in `core/src` and `android/src`. Each starts with a
-header naming the Dynamic file it came from and what changed for this
-repository: the package, and loading the tables from a `ByteBuffer` or
-`InputStream` instead of Android assets. Dynamic's own notice file is kept as
+The ported files are in `core/src` and `android/src`. Each begins with a header
+naming the Dynamic file it came from and what changed here, such as the package
+name, or reading the tables from a `ByteBuffer` or `InputStream` instead of
+Android assets. Dynamic's own notice file is kept unchanged as
 `data/DYNAMIC_ZHUYIN_NOTICE.md`.
 
-## Dictionary data
+## Data
 
-`zhuyin_cedict.tsv` and `next_word.tsv` ship in `data/` and are not packed into
-the `core` jar. They keep their own licences, separate from the Apache-2.0 code.
+The two tables, `zhuyin_cedict.tsv` and `next_word.tsv`, are in `data/` and are
+not packed into the `core` jar. They keep their own licences, separate from the
+Apache-2.0 code. The licence files in `data/` are verbatim copies.
 
 ### `zhuyin_cedict.tsv`
 
-The candidate table for Zhuyin readings combines three sources:
+The candidates for each Zhuyin reading. It combines three sources:
 
-- CC-CEDICT, published by MDBG, CC BY-SA 4.0.
+- **CC-CEDICT**, published by MDBG, CC BY-SA 4.0.
   - Project page: https://cc-cedict.org/
   - Download page: https://www.mdbg.net/chinese/dictionary?page=cc-cedict
-  - Copyright notice retained from the source header: Referenced works:
+  - Copyright notice kept from the source header: Referenced works:
     CEDICT - Copyright (C) 1997, 1998 Paul Andrew Denisowski
   - Licence file: `data/zhuyin_cedict_LICENSE.txt`
-- McBopomofo's `BPMFMappings.txt` phrase readings, merged in, MIT, pinned
-  commit `14f672cd9296deb4ff87034b05003b15a1e796f5`.
+- **McBopomofo's `BPMFMappings.txt`** phrase readings, merged in. MIT, commit
+  `14f672cd9296deb4ff87034b05003b15a1e796f5`.
   - Repository: https://github.com/openvanilla/McBopomofo
   - Licence file: `data/McBopomofo_LICENSE.txt`, also reproduced in
     `data/zhuyin_cedict_LICENSE.txt`
-- McBopomofo's `phrase.occ` frequencies, used to rank the merged candidates,
-  MIT, same pinned commit.
+- **McBopomofo's `phrase.occ`** frequencies, used to rank the merged
+  candidates. MIT, same commit.
 
 `BPMFMappings.txt` was simplified from libtabe's `tsi.src` and then modified.
-libtabe's BSD-style notices, including the 0.2.5 advertising acknowledgements,
-are in `data/libtabe_LICENSE.txt`.
+libtabe's BSD-style notices, including the 0.2.5 advertising
+acknowledgements, are in `data/libtabe_LICENSE.txt`.
 
-The accepted CC-CEDICT snapshot, the input checksums, the transformations and
-the generated table's SHA-256 are recorded in
-`data/zhuyin_cedict_LICENSE.txt`.
+`data/zhuyin_cedict_LICENSE.txt` also records the accepted CC-CEDICT snapshot,
+the input checksums, the transformations applied and the SHA-256 of the
+generated table.
 
 ### `next_word.tsv`
 
-Continuations for the committed word, derived from the same McBopomofo
-`phrase.occ` by `tools/build_next_word_table.py` (MIT, pinned commit above).
+The likely continuations of a committed word. It is derived from the same
+McBopomofo `phrase.occ` (MIT, same commit) by `tools/build_next_word_table.py`.
 Licence file: `data/McBopomofo_LICENSE.txt`.
 
-### How the tables are generated
+### How the tables were generated
 
-Both tables come from Dynamic Zhuyin Keyboard's `tools/` at commit
-`f68e9e88a9f4cd27e21344e901505997ca58afde`:
+Both tables are byte-for-byte copies of the assets in Dynamic Zhuyin Keyboard
+at commit `f68e9e88a9f4cd27e21344e901505997ca58afde`, built by the scripts in
+its `tools/`:
 
 - https://github.com/RaibowSky/dynamic-zhuyin-keyboard/tree/f68e9e88a9f4cd27e21344e901505997ca58afde/tools
 
-`tools/rebuild_dictionary.py` regenerates `zhuyin_cedict.tsv` and its licence
-file from the retained inputs; `--check` fails if either differs from the
-bundled copy. `tools/build_next_word_table.py` regenerates `next_word.tsv` and
-its `--check` does the same. The two tables here are byte-for-byte copies of
-the assets in that commit.
+`tools/rebuild_dictionary.py` rebuilds `zhuyin_cedict.tsv` and its licence
+file from the kept inputs. `tools/build_next_word_table.py` rebuilds
+`next_word.tsv`. With `--check`, each fails if its output differs from the
+bundled copy.
