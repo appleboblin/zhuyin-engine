@@ -1461,6 +1461,99 @@ class ZhuyinSessionTest {
     }
 
     @Test
+    fun nearMatchesComeLastAfterEveryAddedGroupAndReplaceOnlyTheFirstSyllable() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛˇ" to listOf("我", "婐"),
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們"),
+                "ㄇㄣˊ" to listOf("們")
+            ),
+            prefixes = mutableMapOf(
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們的"),
+                "ㄨㄛˇ" to listOf("我很", "我呢"),
+                "ㄨ" to listOf("無", "無以", "為", "外", "我", "我們")
+            )
+        )
+        val session = session(lexicon)
+
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        assertEquals(
+            listOf("我們", "我", "婐", "我們的", "我很", "我呢", "無", "無以", "為", "外"),
+            session.candidates.map { it.text }
+        )
+        assertEquals(
+            listOf("無", "無以", "為", "外"),
+            session.candidates.takeLast(4).map { it.text }
+        )
+        assertTrue(
+            session.candidates.takeLast(4).all {
+                it.reading == "ㄨㄛˇ" && it.start == 0 && it.end == 3
+            }
+        )
+        assertEquals("ㄨ", lexicon.lastPrefix)
+
+        assertEquals(SessionEdit("", "無ㄇㄣˊ", 4, 4, 1), session.pickText("無"))
+        assertEquals("ㄇㄣˊ", session.composing.drop(session.convertedLength))
+        assertEquals("們", session.candidates.first().text)
+    }
+
+    @Test
+    fun pickingANearMatchIsNeverLearned() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛˇ" to listOf("我", "婐"),
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們"),
+                "ㄇㄣˊ" to listOf("們")
+            ),
+            prefixes = mutableMapOf(
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們的"),
+                "ㄨㄛˇ" to listOf("我很", "我呢"),
+                "ㄨ" to listOf("無", "無以", "為", "外")
+            )
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        session.pickText("無")
+        assertEquals(SessionEdit("無們", "", 0, 0), session.pickText("們"))
+
+        assertEquals(
+            listOf("ㄇㄣˊ" to "們"),
+            store.getLearning().map { it.reading to it.word }
+        )
+        assertTrue(store.getLearning().none { it.word == "無" })
+        assertTrue(store.getLearning().none { it.reading.startsWith("@next:無") })
+    }
+
+    @Test
+    fun nearMatchesAndTheAddedGroupsShareTheTwoHundredCapWithoutRepeats() {
+        val nearWords = (0 until 300).map { "近$it" }
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛˇ" to listOf("我", "婐"),
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們")
+            ),
+            prefixes = mutableMapOf("ㄨ" to listOf("我", "我們") + nearWords)
+        )
+        val session = session(lexicon)
+
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        assertEquals(200, session.candidates.size)
+        assertEquals(
+            listOf("我們", "我", "婐") + nearWords.take(197),
+            session.candidates.map { it.text }
+        )
+        assertEquals(
+            session.candidates.size,
+            session.candidates.map { it.text }.distinct().size
+        )
+        assertTrue(session.candidates.takeLast(197).all { it.start == 0 && it.end == 3 })
+    }
+
+    @Test
     fun prefixLookupsUseTheLimitOfEighteen() {
         val lexicon = FakeLexicon(prefixes = mutableMapOf("ㄅ" to listOf("甲")))
         val session = session(lexicon)
