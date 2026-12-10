@@ -203,6 +203,49 @@ class ZhuyinSessionTest {
     }
 
     @Test
+    fun spaceWithOnlyConvertedTextLeftCommitsItAndRecordsThePick() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄓㄜˋ" to listOf("這"),
+                "ㄕˋ" to listOf("是")
+            )
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄓㄜˋㄕˋ")
+        assertEquals("", session.pickText("這").commit)
+        session.typeReading("ㄏ")
+        repeat(3) { session.backspace() }
+        assertEquals("這", session.composing)
+
+        assertEquals(SessionEdit("這", "", 0, 0), session.space())
+
+        assertEquals("", session.composing)
+        assertEquals(0, session.convertedLength)
+        assertTrue(session.candidates.isEmpty())
+        val learned = store.getLearning().single()
+        assertEquals("ㄓㄜˋ", learned.reading)
+        assertEquals("這", learned.word)
+    }
+
+    @Test
+    fun confirmWithNothingComposingClearsNextWords() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf("ㄋㄧˇ" to listOf("你")),
+            next = mapOf("你" to listOf("好"))
+        )
+        val session = session(lexicon, personalized = true)
+        session.typeReading("ㄋㄧˇ")
+        session.pick(0)
+        assertTrue(session.nextWords.isNotEmpty())
+
+        assertNull(session.confirm())
+
+        assertEquals("", session.composing)
+        assertTrue(session.nextWords.isEmpty())
+    }
+
+    @Test
     fun backspaceDeletesOneCharacterAndRefreshesFirstToneState() {
         val lexicon = FakeLexicon(
             mutableMapOf(
@@ -920,13 +963,18 @@ class ZhuyinSessionTest {
     }
 
     @Test
-    fun finishCommitsRawWhenTheOnlyChoiceIsProvisional() {
+    fun finishCommitsTheHighlightedProvisionalChoice() {
         val lexicon = FakeLexicon(prefixes = mutableMapOf("ㄅ" to listOf("甲")))
-        val session = session(lexicon)
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
         session.typeReading("ㄅ")
         assertTrue(session.candidates.single().provisional)
 
-        assertEquals(SessionEdit("ㄅ", ""), session.finish())
+        assertEquals(SessionEdit("甲", ""), session.finish())
+
+        assertEquals("", session.composing)
+        assertEquals(0, store.learningEntryCount())
+        assertTrue(session.nextWords.isEmpty())
     }
 
     @Test
@@ -978,6 +1026,20 @@ class ZhuyinSessionTest {
 
         assertEquals(SessionEdit("，", ""), session.pickNextWord(0))
         assertTrue(session.nextWords.isEmpty())
+    }
+
+    @Test
+    fun nextWordsRefreshOnceTheLexiconHasMore() {
+        val lexicon = FakeLexicon(readings = mutableMapOf("ㄗㄠˇ" to listOf("早")))
+        val session = session(lexicon, personalized = true)
+        session.typeReading("ㄗㄠˇ")
+        session.pick(0)
+        assertEquals(NextWordSuggestions.PUNCTUATION_FALLBACK, session.nextWords)
+
+        // The bundled table finished loading and now has a continuation.
+        lexicon.setNext("早", listOf("安"))
+
+        assertEquals(listOf("安"), session.nextWords)
     }
 
     @Test

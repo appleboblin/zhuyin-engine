@@ -27,7 +27,16 @@ internal object NextWordTable {
      */
     fun preload(openInput: () -> InputStream) {
         if (table != null || !preloading.compareAndSet(false, true)) return
-        Thread({ load(openInput) }, "next-word-preload").apply { isDaemon = true }.start()
+        Thread({
+            try {
+                load(openInput)
+            } catch (error: Exception) {
+                // Leave the table unloaded so the next lookup can retry. Errors
+                // such as OutOfMemoryError are not caught.
+            } finally {
+                preloading.set(false)
+            }
+        }, "next-word-preload").apply { isDaemon = true }.start()
     }
 
     /** Continuations for the committed word, falling back to its last two and last character. */
@@ -64,9 +73,7 @@ internal object NextWordTable {
     @Synchronized
     private fun load(openInput: () -> InputStream): Map<String, List<String>> {
         table?.let { return it }
-        val loaded = runCatching {
-            openInput().bufferedReader(Charsets.UTF_8).use { parse(it.lineSequence()) }
-        }.getOrDefault(emptyMap())
+        val loaded = openInput().bufferedReader(Charsets.UTF_8).use { parse(it.lineSequence()) }
         table = loaded
         return loaded
     }

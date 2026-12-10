@@ -29,6 +29,24 @@ class NextWordLoadTest {
         assertTrue(output, output.contains("嗎"))
     }
 
+    @Test
+    fun nextWordTableRetriesAfterAFailedLoad() {
+        val output = runProbe("retry")
+        assertTrue(output, output.contains("嗎"))
+    }
+
+    @Test
+    fun nextWordTableDoesNotSwallowErrors() {
+        val output = runProbe("error")
+        assertTrue(output, output.contains("propagated"))
+    }
+
+    @Test
+    fun nextWordTablePreloadRetriesAfterAFailedLoad() {
+        val output = runProbe("preload-retry")
+        assertTrue(output, output.contains("嗎"))
+    }
+
     private fun runProbe(vararg args: String): String {
         val classpath = requireNotNull(System.getProperty("zhuyin.test.classpath")) {
             "zhuyin.test.classpath is set by core/build.gradle.kts"
