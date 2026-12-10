@@ -50,6 +50,18 @@ class ZhuyinSessionTest {
         override fun nextWords(previous: String): List<String> = nextByPrevious[previous].orEmpty()
     }
 
+    private class LearningReadCountingStore(
+        private val delegate: InMemoryUserDictionaryStore = InMemoryUserDictionaryStore()
+    ) : UserDictionaryStore by delegate {
+        var getLearningCalls = 0
+            private set
+
+        override fun getLearning(): List<CandidateLearningEntry> {
+            getLearningCalls++
+            return delegate.getLearning()
+        }
+    }
+
     private class ThrowingStore(
         private val delegate: InMemoryUserDictionaryStore = InMemoryUserDictionaryStore()
     ) : UserDictionaryStore by delegate {
@@ -1269,6 +1281,32 @@ class ZhuyinSessionTest {
             session.candidates.size,
             session.candidates.map { it.text }.distinct().size
         )
+    }
+
+    @Test
+    fun multiSyllableTypingDoesNotReadTheWholeLearningTable() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
+                "ㄨㄛˇ" to listOf("我", "婐"),
+                "ㄇㄣ" to emptyList(),
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們"),
+                "ㄇㄣˊ" to listOf("們")
+            ),
+            prefixes = mutableMapOf(
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們的"),
+                "ㄨㄛˇ" to listOf("我很", "我呢")
+            )
+        )
+        val store = LearningReadCountingStore()
+        store.recordSelection("ㄨㄛˇㄋㄜ˙", "我呢")
+        store.recordSelection("@next:你", "好")
+        val session = session(lexicon, store, personalized = true, learning = true)
+
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        assertEquals(0, store.getLearningCalls)
+        assertTrue(session.candidates.any { it.text == "我呢" })
     }
 
     @Test
