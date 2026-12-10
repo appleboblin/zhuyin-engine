@@ -815,8 +815,8 @@ class ZhuyinSession(
         prefix: String
     ): Pair<Map<String, Int>, List<String>> {
         val entries = storeOrDefault<List<CandidateLearningEntry>>(emptyList()) {
-            it.getLearning()
-        }.filter { it.reading.startsWith(prefix) }
+            it.getLearningForReadingPrefix(prefix)
+        }
         if (entries.isEmpty()) return emptyMap<String, Int>() to emptyList()
 
         val counts = mutableMapOf<String, Int>()

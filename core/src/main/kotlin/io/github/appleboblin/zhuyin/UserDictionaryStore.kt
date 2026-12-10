@@ -63,6 +63,13 @@ interface UserDictionaryStore : Closeable {
 
     fun getLearning(): List<CandidateLearningEntry>
 
+    /**
+     * The learning rows whose reading starts with [prefix], newest first.
+     * Rows that record what follows a word (the `@next:` readings) never
+     * match, and a blank prefix returns nothing.
+     */
+    fun getLearningForReadingPrefix(prefix: String): List<CandidateLearningEntry>
+
     fun getLearningCounts(readings: List<String>): Map<String, Int>
 
     fun getLearnedCandidates(readings: List<String>): List<String>
@@ -90,5 +97,8 @@ interface UserDictionaryStore : Closeable {
 
     companion object {
         const val DEFAULT_SEARCH_LIMIT = 500
+
+        /** Prefix of the learning rows that record the word after another word. */
+        const val NEXT_WORD_READING_PREFIX = "@next:"
     }
 }

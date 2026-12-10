@@ -252,6 +252,52 @@ abstract class UserDictionaryStoreContract {
     }
 
     @Test
+    fun learningForReadingPrefixReturnsOnlyThatPrefixAndNeverNextWordKeys() {
+        val clock = TestClock()
+        withStore(clock) { store ->
+            store.recordSelection("ㄨㄛˇ", "我", 2)
+            clock.advance()
+            store.recordSelection("ㄨㄛˇㄇㄣˊ", "我們", 3)
+            clock.advance()
+            store.recordSelection("ㄨㄛ", "窩", 4)
+            clock.advance()
+            store.recordSelection("ㄋㄧˇ", "你", 5)
+            clock.advance()
+            store.recordSelection("@next:你", "好", 6)
+            clock.advance()
+            store.recordSelection("@next:我", "想", 7)
+
+            val wo = store.getLearningForReadingPrefix("ㄨㄛ")
+            assertEquals(listOf("窩", "我們", "我"), wo.map { it.word })
+            assertEquals(listOf(4, 3, 2), wo.map { it.count })
+            assertEquals(
+                listOf("我們"),
+                store.getLearningForReadingPrefix("ㄨㄛˇㄇ").map { it.word }
+            )
+            assertEquals(
+                emptyList<CandidateLearningEntry>(),
+                store.getLearningForReadingPrefix("@next:")
+            )
+            assertEquals(
+                emptyList<CandidateLearningEntry>(),
+                store.getLearningForReadingPrefix("@")
+            )
+            assertEquals(
+                emptyList<CandidateLearningEntry>(),
+                store.getLearningForReadingPrefix("")
+            )
+            assertEquals(
+                emptyList<CandidateLearningEntry>(),
+                store.getLearningForReadingPrefix("   ")
+            )
+            assertEquals(
+                emptyList<CandidateLearningEntry>(),
+                store.getLearningForReadingPrefix("ㄅ")
+            )
+        }
+    }
+
+    @Test
     fun clearLearningEmptiesLearningButKeepsEntries() {
         withStore { store ->
             store.addEntry("ㄋㄧˇ", "你")
