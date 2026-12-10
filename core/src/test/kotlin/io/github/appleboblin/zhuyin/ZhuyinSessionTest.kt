@@ -581,6 +581,26 @@ class ZhuyinSessionTest {
     }
 
     @Test
+    fun aWordPickedInPrivateIsNotTheFirstHalfOfALearnedNextWordPair() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄕˋ" to listOf("是"),
+                "ㄓㄜˋ" to listOf("這")
+            )
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = false, learning = true)
+        session.typeReading("ㄕˋㄓㄜˋ")
+
+        assertEquals("", session.pickText("是").commit)
+        session.personalized = true
+        assertEquals(SessionEdit("是這", "", 0, 0), session.pickText("這"))
+
+        val learned = store.getLearning().map { it.reading to it.word }
+        assertEquals(listOf("ㄓㄜˋ" to "這"), learned)
+    }
+
+    @Test
     fun aPickMadeWhileOnIsNotLearnedWhenEitherFlagTurnsOffBeforeCommit() {
         val lexicon = FakeLexicon(
             mutableMapOf(
