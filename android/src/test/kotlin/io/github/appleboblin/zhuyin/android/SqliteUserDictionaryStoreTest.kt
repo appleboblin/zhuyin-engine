@@ -36,6 +36,28 @@ class SqliteUserDictionaryStoreTest : UserDictionaryStoreContract() {
     }
 
     @Test
+    fun usesTheDatabaseNamesTheHostChooses() {
+        val wordListName = "chosen-word-list-${UUID.randomUUID()}.db"
+        val learningName = "chosen-learning-${UUID.randomUUID()}.db"
+
+        SqliteUserDictionaryStore(
+            context,
+            wordListName,
+            { 1_000L },
+            learningName
+        ).use { store ->
+            store.addEntry("ㄋㄧˇ", "你")
+            store.recordSelection("ㄋㄧˇ", "你", 4)
+
+            assertEquals(1, store.entryCount(""))
+            assertEquals(4, store.getLearning().single().count)
+        }
+
+        assertEquals(4, readLearningRows(learningName).single().count)
+        assertFalse("candidate_learning" in tablesIn(wordListName))
+    }
+
+    @Test
     fun migratesLearningFromTheOldSingleFileDatabase() {
         val entry = UserDictionaryEntry(
             id = 1,
@@ -71,6 +93,31 @@ class SqliteUserDictionaryStoreTest : UserDictionaryStoreContract() {
         assertEquals(
             learning.sortedByDescending { it.updatedAt },
             readLearningRows(LEARNING_DATABASE_NAME)
+        )
+    }
+
+    @Test
+    fun retryingAnInterruptedMigrationDoesNotDuplicateTheCount() {
+        val learning = listOf(
+            CandidateLearningEntry("ㄋㄧˇ", "你", count = 3, updatedAt = 1_500L)
+        )
+        createOldSingleFileDatabase(learning = learning)
+        // As if the copy committed but the process stopped before the drop.
+        createLearningDatabase(learning)
+
+        SqliteUserDictionaryStore(
+            context,
+            SqliteUserDictionaryStore.DATABASE_NAME,
+            { 9_000L }
+        ).use { store ->
+            val row = store.getLearning().single()
+            assertEquals(3, row.count)
+            assertEquals(1_500L, row.updatedAt)
+        }
+
+        assertEquals(learning, readLearningRows(LEARNING_DATABASE_NAME))
+        assertFalse(
+            "candidate_learning" in tablesIn(SqliteUserDictionaryStore.DATABASE_NAME)
         )
     }
 
@@ -174,6 +221,36 @@ class SqliteUserDictionaryStoreTest : UserDictionaryStoreContract() {
                     arrayOf<Any>(entry.zhuyin, entry.word, entry.createdAt, entry.updatedAt)
                 )
             }
+            learning.forEach { row ->
+                db.execSQL(
+                    "INSERT INTO candidate_learning (reading, word, selection_count, updated_at) " +
+                        "VALUES (?, ?, ?, ?)",
+                    arrayOf<Any>(row.reading, row.word, row.count, row.updatedAt)
+                )
+            }
+            db.version = 1
+        }
+    }
+
+    private fun createLearningDatabase(learning: List<CandidateLearningEntry>) {
+        val file = context.getDatabasePath(LEARNING_DATABASE_NAME)
+        file.parentFile?.mkdirs()
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+            db.execSQL(
+                """
+                CREATE TABLE candidate_learning (
+                    reading TEXT NOT NULL,
+                    word TEXT NOT NULL,
+                    selection_count INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY(reading, word)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                "CREATE INDEX idx_candidate_learning_updated " +
+                    "ON candidate_learning(updated_at DESC)"
+            )
             learning.forEach { row ->
                 db.execSQL(
                     "INSERT INTO candidate_learning (reading, word, selection_count, updated_at) " +
