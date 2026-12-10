@@ -891,12 +891,38 @@ class ZhuyinSession(
         val variants = linkedSetOf<String>()
         variants.add(raw)
         variants.add(markLastSegmentAsNeutralTone(raw))
-        // Toneless lookup is for readings typed without tones. When every
-        // syllable has a tone it would match words with other tones, such as
-        // 泥污 for ㄋㄧˇㄨˋ, and let them outrank the words actually typed.
-        if (splitSegments(raw).any { !it.hasTone }) variants.add(stripTones(raw))
+        // Toneless lookup is for readings with a syllable typed without a
+        // tone. When every syllable has a tone it would match words with other
+        // tones, such as 泥污 for ㄋㄧˇㄨˋ, and let them outrank the words
+        // actually typed. A run such as ㄞㄋㄧ can hide an untoned syllable:
+        // splitBaseRun joins it as one known key, and the tone after it then
+        // covers the join.
+        if (hasUntonedSyllable(raw)) variants.add(stripTones(raw))
         variants.add(markUntonedSegmentsAsFirstTone(raw))
         return variants.filter { it.isNotEmpty() }
+    }
+
+    /**
+     * Whether [raw] has a syllable typed without a tone. Besides a segment
+     * with no tone, a toned segment can cover a joined run: splitBaseRun
+     * matches the longest known untoned key, so ㄞㄋㄧ stays one segment until
+     * the tone after its last syllable arrives. Such a base is not a single
+     * syllable, so the run held an untoned one.
+     */
+    private fun hasUntonedSyllable(raw: String): Boolean =
+        splitSegments(raw).any { segment ->
+            if (!segment.hasTone) return@any true
+            val base = segment.text.dropLast(1)
+            base.isNotEmpty() && !isSingleSyllable(base)
+        }
+
+    /** Whether [base] can be one untoned syllable, as initial, medial, final. */
+    private fun isSingleSyllable(base: String): Boolean {
+        var index = 0
+        if (index < base.length && base[index] in INITIALS) index++
+        if (index < base.length && base[index] in MEDIALS) index++
+        if (index < base.length && base[index] in FINALS) index++
+        return index == base.length
     }
 
     private fun stripTones(raw: String): String =
@@ -974,14 +1000,17 @@ class ZhuyinSession(
             "ㄚ", "ㄛ", "ㄜ", "ㄝ", "ㄞ", "ㄟ", "ㄠ", "ㄡ",
             "ㄢ", "ㄣ", "ㄤ", "ㄥ", "ㄦ", "ㄧ", "ㄨ", "ㄩ"
         )
-        private val ZHUYIN_SYMBOLS = setOf(
+        private val INITIALS = setOf(
             'ㄅ', 'ㄆ', 'ㄇ', 'ㄈ', 'ㄉ', 'ㄊ', 'ㄋ', 'ㄌ',
             'ㄍ', 'ㄎ', 'ㄏ', 'ㄐ', 'ㄑ', 'ㄒ',
-            'ㄓ', 'ㄔ', 'ㄕ', 'ㄖ', 'ㄗ', 'ㄘ', 'ㄙ',
-            'ㄧ', 'ㄨ', 'ㄩ',
+            'ㄓ', 'ㄔ', 'ㄕ', 'ㄖ', 'ㄗ', 'ㄘ', 'ㄙ'
+        )
+        private val MEDIALS = setOf('ㄧ', 'ㄨ', 'ㄩ')
+        private val FINALS = setOf(
             'ㄚ', 'ㄛ', 'ㄜ', 'ㄝ', 'ㄞ', 'ㄟ', 'ㄠ', 'ㄡ',
             'ㄢ', 'ㄣ', 'ㄤ', 'ㄥ', 'ㄦ'
         )
+        private val ZHUYIN_SYMBOLS = INITIALS + MEDIALS + FINALS
 
         /**
          * Everyday particles and measure words, ahead of the dictionary's
