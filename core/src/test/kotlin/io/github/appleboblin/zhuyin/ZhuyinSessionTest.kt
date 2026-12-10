@@ -560,6 +560,76 @@ class ZhuyinSessionTest {
     }
 
     @Test
+    fun aPickMadeWhilePrivateIsNotLearnedWhenPersonalizationTurnsOnBeforeCommit() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄕˋ" to listOf("是"),
+                "ㄓㄜˋ" to listOf("這")
+            )
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = false, learning = true)
+        session.typeReading("ㄕˋㄓㄜˋ")
+
+        assertEquals("", session.pickText("是").commit)
+        assertEquals(0, store.learningEntryCount())
+
+        session.personalized = true
+        assertEquals(SessionEdit("是ㄓㄜˋ", "", 0, 0), session.commitRaw())
+
+        assertEquals(0, store.learningEntryCount())
+    }
+
+    @Test
+    fun aPickMadeWhileOnIsNotLearnedWhenEitherFlagTurnsOffBeforeCommit() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄕˋ" to listOf("是"),
+                "ㄓㄜˋ" to listOf("這")
+            )
+        )
+
+        val privateStore = InMemoryUserDictionaryStore()
+        val privateSession = session(lexicon, privateStore, personalized = true, learning = true)
+        privateSession.typeReading("ㄕˋㄓㄜˋ")
+        assertEquals("", privateSession.pickText("是").commit)
+        privateSession.personalized = false
+        assertEquals(SessionEdit("是ㄓㄜˋ", "", 0, 0), privateSession.commitRaw())
+        assertEquals(0, privateStore.learningEntryCount())
+
+        val learningOffStore = InMemoryUserDictionaryStore()
+        val learningOffSession =
+            session(lexicon, learningOffStore, personalized = true, learning = true)
+        learningOffSession.typeReading("ㄕˋㄓㄜˋ")
+        assertEquals("", learningOffSession.pickText("是").commit)
+        learningOffSession.learning = false
+        assertEquals(SessionEdit("是ㄓㄜˋ", "", 0, 0), learningOffSession.commitRaw())
+        assertEquals(0, learningOffStore.learningEntryCount())
+    }
+
+    @Test
+    fun aPickMadeWhileOnIsLearnedWhenBothFlagsStayOnUntilCommit() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄕˋ" to listOf("是"),
+                "ㄓㄜˋ" to listOf("這")
+            )
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄕˋㄓㄜˋ")
+
+        assertEquals("", session.pickText("是").commit)
+        assertEquals(0, store.learningEntryCount())
+
+        assertEquals(SessionEdit("是ㄓㄜˋ", "", 0, 0), session.commitRaw())
+
+        val learned = store.getLearning().single()
+        assertEquals("ㄕˋ", learned.reading)
+        assertEquals("是", learned.word)
+    }
+
+    @Test
     fun aFullPickStillCommitsAtOnceAndKeepsTheNextWords() {
         val lexicon = FakeLexicon(
             readings = mutableMapOf("ㄋㄧˇ" to listOf("你")),
