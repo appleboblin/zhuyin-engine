@@ -91,7 +91,9 @@ class ZhuyinSession(
         val start: Int,
         val text: String,
         val provisional: Boolean,
-        val recordLearning: Boolean
+        val recordLearning: Boolean,
+        // Whether personalized and learning were both on when it was picked.
+        val learnAllowed: Boolean
     )
 
     // Both caches are Dynamic's; picking a candidate clears the sorted one so
@@ -454,7 +456,8 @@ class ZhuyinSession(
                 start = choice.start,
                 text = selection.committedText,
                 provisional = choice.isProvisional,
-                recordLearning = recordLearning
+                recordLearning = recordLearning,
+                learnAllowed = personalized && learning
             )
         )
         composingText.clear()
@@ -494,12 +497,14 @@ class ZhuyinSession(
 
     /**
      * Records the picks together, in the order they were made, only once the
-     * composition is committed. An undone pick is no longer in the list.
+     * composition is committed. An undone pick is no longer in the list. A pick
+     * is learned only if the flags allowed it when it was made and still allow
+     * it now, so turning private or learning off before the commit wins.
      */
     private fun recordPicks(picks: List<PendingPick>) {
         for (pick in picks) {
             if (pick.recordLearning && !pick.provisional) {
-                wordSelected(pick.reading, pick.text)
+                wordSelected(pick.reading, pick.text, learnAllowed = pick.learnAllowed)
             } else {
                 // A provisional or unrecorded commit is not a context word, so
                 // the word before it must not suggest continuations across it.
@@ -674,13 +679,13 @@ class ZhuyinSession(
         composingSelectionEnd = composingSelectionStart
     }
 
-    private fun wordSelected(reading: String, word: String) {
+    private fun wordSelected(reading: String, word: String, learnAllowed: Boolean) {
         if (!personalized) {
             clearNextWordContext()
             return
         }
         val current = store
-        if (learning && current != null) {
+        if (learnAllowed && learning && current != null) {
             try {
                 current.recordSelection(reading, word)
                 learnContinuation(word, current)
