@@ -1764,4 +1764,188 @@ class ZhuyinSessionTest {
         assertEquals(1, session.selectionStart)
         assertEquals(1, session.selectionEnd)
     }
+
+    @Test
+    fun unlearnLastCommitTakesOneCountBackAndOnlyOnce() {
+        val lexicon = FakeLexicon(mutableMapOf("ㄋㄧˇ" to listOf("你", "妳")))
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+
+        session.typeReading("ㄋㄧˇ")
+        assertEquals(SessionEdit("妳", ""), session.pickText("妳"))
+        session.typeReading("ㄋㄧˇ")
+        assertEquals(SessionEdit("妳", ""), session.pickText("妳"))
+
+        val before = store.getLearning().associate { (it.reading to it.word) to it.count }
+        assertEquals(2, before["ㄋㄧˇ" to "妳"])
+        assertEquals(1, before["@next:妳" to "妳"])
+
+        assertTrue(session.unlearnLastCommit())
+
+        val after = store.getLearning().single()
+        assertEquals("ㄋㄧˇ", after.reading)
+        assertEquals("妳", after.word)
+        assertEquals(1, after.count)
+
+        // The record is gone after one undo, so a second press changes nothing.
+        assertFalse(session.unlearnLastCommit())
+        assertEquals(1, store.getLearning().single().count)
+    }
+
+    @Test
+    fun unlearnLastCommitRemovesTheRowAndPairButKeepsEarlierLearning() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄋㄧˇ" to listOf("你", "妳"),
+                "ㄏㄠˇ" to listOf("好")
+            )
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+
+        session.typeReading("ㄋㄧˇ")
+        assertEquals(SessionEdit("你", ""), session.pickText("你"))
+        session.typeReading("ㄋㄧˇ")
+        assertEquals(SessionEdit("妳", ""), session.pickText("妳"))
+        assertEquals(
+            setOf("ㄋㄧˇ" to "你", "ㄋㄧˇ" to "妳", "@next:你" to "妳"),
+            store.getLearning().map { it.reading to it.word }.toSet()
+        )
+
+        assertTrue(session.unlearnLastCommit())
+
+        assertEquals(
+            mapOf(("ㄋㄧˇ" to "你") to 1),
+            store.getLearning().associate { (it.reading to it.word) to it.count }
+        )
+
+        // The context goes back to the word before the commit, not 妳.
+        session.typeReading("ㄏㄠˇ")
+        assertEquals(SessionEdit("好", ""), session.pickText("好"))
+        val learned = store.getLearning().map { it.reading to it.word }.toSet()
+        assertTrue(("@next:你" to "好") in learned)
+        assertFalse(("@next:妳" to "好") in learned)
+    }
+
+    @Test
+    fun unlearnLastCommitUndoesEveryPickAndContinuationFromOneCommit() {
+        val lexicon = FakeLexicon(
+            mutableMapOf(
+                "ㄓㄜˋ" to listOf("這"),
+                "ㄕˋ" to listOf("是")
+            )
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄓㄜˋㄕˋ")
+        assertEquals("", session.pickText("這").commit)
+        assertEquals(SessionEdit("這是", ""), session.pickText("是"))
+        assertEquals(
+            setOf("ㄓㄜˋ" to "這", "@next:這" to "是", "ㄕˋ" to "是"),
+            store.getLearning().map { it.reading to it.word }.toSet()
+        )
+
+        assertTrue(session.unlearnLastCommit())
+
+        assertEquals(0, store.learningEntryCount())
+        assertTrue(session.nextWords.isEmpty())
+    }
+
+    @Test
+    fun aKeyTypedAfterTheCommitForgetsTheUnlearnRecord() {
+        val lexicon = FakeLexicon(mutableMapOf("ㄋㄧˇ" to listOf("你")))
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄋㄧˇ")
+        assertEquals(SessionEdit("你", ""), session.pick(0))
+        val before = store.getLearning()
+
+        assertEquals(SessionEdit("", "ㄅ"), session.type("ㄅ"))
+
+        assertFalse(session.unlearnLastCommit())
+        assertEquals(before, store.getLearning())
+    }
+
+    @Test
+    fun everyStateChangingCallForgetsTheUnlearnRecord() {
+        val actions: List<Pair<String, (ZhuyinSession) -> Unit>> = listOf(
+            "type" to { it.type("ㄅ") },
+            "space" to { it.space() },
+            "backspace" to { it.backspace() },
+            "pick" to { it.pick(0) },
+            "confirm" to { it.confirm() },
+            "commitRaw" to { it.commitRaw() },
+            "finish" to { it.finish() },
+            "setSelection" to { it.setSelection(0, 0) },
+            "moveCaret" to { it.moveCaret(-1) },
+            "pickNextWord" to { it.pickNextWord(0) },
+            "forgetContext" to { it.forgetContext() },
+            "invalidateCaches" to { it.invalidateCaches() },
+            "reset" to { it.reset() },
+            "personalized setter" to { it.personalized = false },
+            "learning setter" to { it.learning = false }
+        )
+        for ((name, action) in actions) {
+            val lexicon = FakeLexicon(mutableMapOf("ㄋㄧˇ" to listOf("你")))
+            val store = InMemoryUserDictionaryStore()
+            val session = session(lexicon, store, personalized = true, learning = true)
+            session.typeReading("ㄋㄧˇ")
+            assertEquals(SessionEdit("你", ""), session.pick(0))
+            val before = store.getLearning()
+
+            action(session)
+
+            assertFalse("$name should forget the last commit", session.unlearnLastCommit())
+            assertEquals("$name changed the stored learning", before, store.getLearning())
+        }
+    }
+
+    @Test
+    fun aPrivateCommitHasNothingToUnlearn() {
+        val lexicon = FakeLexicon(mutableMapOf("ㄋㄧˇ" to listOf("你")))
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = false, learning = true)
+        session.typeReading("ㄋㄧˇ")
+        assertEquals(SessionEdit("你", ""), session.pick(0))
+
+        assertFalse(session.unlearnLastCommit())
+        assertEquals(0, store.learningEntryCount())
+    }
+
+    @Test
+    fun aCommitWithLearningOffHasNothingToUnlearn() {
+        val lexicon = FakeLexicon(mutableMapOf("ㄋㄧˇ" to listOf("你")))
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = false)
+        session.typeReading("ㄋㄧˇ")
+        assertEquals(SessionEdit("你", ""), session.pick(0))
+
+        assertFalse(session.unlearnLastCommit())
+        assertEquals(0, store.learningEntryCount())
+    }
+
+    @Test
+    fun aProvisionalCommitHasNothingToUnlearn() {
+        val lexicon = FakeLexicon(prefixes = mutableMapOf("ㄅ" to listOf("甲")))
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄅ")
+        assertTrue(session.candidates.single().provisional)
+        assertEquals(SessionEdit("甲", ""), session.pick(0))
+
+        assertFalse(session.unlearnLastCommit())
+        assertEquals(0, store.learningEntryCount())
+    }
+
+    @Test
+    fun aRawCommitHasNothingToUnlearn() {
+        val lexicon = FakeLexicon(mutableMapOf("ㄋㄧˇ" to listOf("你")))
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄋㄧˇ")
+        assertEquals(SessionEdit("ㄋㄧˇ", ""), session.commitRaw())
+
+        assertFalse(session.unlearnLastCommit())
+        assertEquals(0, store.learningEntryCount())
+    }
 }
