@@ -1245,7 +1245,8 @@ class ZhuyinSessionTest {
                 "ㄇㄣˊ" to listOf("們")
             ),
             prefixes = mutableMapOf(
-                "ㄨㄛˇㄇㄣˊ" to listOf("我們", "我", "我們的", "我們倆")
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們", "我", "我們的", "我們倆"),
+                "ㄨㄛˇ" to listOf("我很", "我呢", "我")
             )
         )
         val session = session(lexicon)
@@ -1253,17 +1254,79 @@ class ZhuyinSessionTest {
         session.typeReading("ㄨㄛˇㄇㄣˊ")
 
         assertEquals(
-            listOf("我們", "我", "婐", "我們的", "我們倆"),
+            listOf("我們", "我", "婐", "我們的", "我們倆", "我很", "我呢"),
             session.candidates.map { it.text }
         )
         assertEquals(
-            listOf("ㄨㄛˇㄇㄣˊ", "ㄨㄛˇ", "ㄨㄛˇ", "ㄨㄛˇㄇㄣˊ", "ㄨㄛˇㄇㄣˊ"),
+            listOf(
+                "ㄨㄛˇㄇㄣˊ", "ㄨㄛˇ", "ㄨㄛˇ", "ㄨㄛˇㄇㄣˊ",
+                "ㄨㄛˇㄇㄣˊ", "ㄨㄛˇ", "ㄨㄛˇ"
+            ),
             session.candidates.map { it.reading }
         )
-        assertEquals(listOf(6, 3, 3, 6, 6), session.candidates.map { it.end })
+        assertEquals(listOf(6, 3, 3, 6, 6, 3, 3), session.candidates.map { it.end })
         assertEquals(
             session.candidates.size,
             session.candidates.map { it.text }.distinct().size
+        )
+    }
+
+    @Test
+    fun pickingAFirstSyllableWordConvertsOnlyThatSyllableAndIsLearned() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
+                "ㄨㄛˇ" to listOf("我", "婐"),
+                "ㄇㄣ" to emptyList(),
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們"),
+                "ㄇㄣˊ" to listOf("們")
+            ),
+            prefixes = mutableMapOf(
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們的"),
+                "ㄨㄛˇ" to listOf("我很", "我呢")
+            )
+        )
+        val store = InMemoryUserDictionaryStore()
+        val session = session(lexicon, store, personalized = true, learning = true)
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        assertEquals(SessionEdit("", "我很ㄇㄣˊ", 5, 5, 2), session.pickText("我很"))
+        assertEquals("我很ㄇㄣˊ", session.composing)
+        assertEquals(2, session.convertedLength)
+        assertEquals("們", session.candidates.first().text)
+
+        assertEquals(SessionEdit("我很們", "", 0, 0), session.pickText("們"))
+
+        val learned = store.getLearning().first { it.reading == "ㄨㄛˇ" }
+        assertEquals("我很", learned.word)
+    }
+
+    @Test
+    fun learnedFirstSyllableWordsRankFirstAmongTheFirstSyllableWords() {
+        val lexicon = FakeLexicon(
+            readings = mutableMapOf(
+                "ㄨㄛ" to emptyList(),
+                "ㄨㄛˇ" to listOf("我", "婐"),
+                "ㄇㄣ" to emptyList(),
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們"),
+                "ㄇㄣˊ" to listOf("們")
+            ),
+            prefixes = mutableMapOf(
+                "ㄨㄛˇㄇㄣˊ" to listOf("我們"),
+                "ㄨㄛˇ" to listOf("我很", "我媽媽")
+            )
+        )
+        val store = InMemoryUserDictionaryStore()
+        store.recordSelection("ㄨㄛˇㄋㄜ˙", "我呢")
+        val session = session(lexicon, store, personalized = true, learning = false)
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        assertEquals(
+            listOf("我呢", "我很", "我媽媽"),
+            session.candidates
+                .filter { it.reading == "ㄨㄛˇ" }
+                .map { it.text }
+                .filter { it.codePointCount(0, it.length) > 1 }
         )
     }
 
