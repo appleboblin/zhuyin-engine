@@ -103,6 +103,30 @@ class ZhuyinSessionBundledTest {
         assertEquals(SessionEdit("中華人", "", 0, 0), session.pick(0))
     }
 
+    @Test
+    fun leavingOutAMiddleToneStillFindsThePhrase() {
+        val session = session()
+        session.typeReading("ㄨㄛˇㄞㄋㄧˇ")
+
+        assertEquals("我愛你", session.candidates.first().text)
+    }
+
+    @Test
+    fun fullyTonedPhraseKeepsItsFirstCandidate() {
+        val session = session()
+        session.typeReading("ㄨㄛˇㄞˋㄋㄧˇ")
+
+        assertEquals("我愛你", session.candidates.first().text)
+    }
+
+    @Test
+    fun fullyTonelessPhraseKeepsItsFirstCandidate() {
+        val session = session()
+        session.typeReading("ㄨㄛㄞㄋㄧ")
+
+        assertEquals("我愛你", session.candidates.first().text)
+    }
+
     private companion object {
         val sharedLexicon: BundledLexicon by lazy {
             val directory = Path.of(
