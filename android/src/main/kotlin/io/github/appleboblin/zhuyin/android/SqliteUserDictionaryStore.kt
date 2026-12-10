@@ -182,6 +182,32 @@ class SqliteUserDictionaryStore(
         }
     }
 
+    override fun unrecordSelection(reading: String, word: String) {
+        val cleanReading = reading.trim()
+        val cleanWord = word.trim()
+        if (cleanReading.isEmpty() || cleanWord.isEmpty()) return
+
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            // Remove the last count first; decrementing it first would leave a
+            // row at one that this delete then removes.
+            db.delete(
+                LEARNING_TABLE_NAME,
+                "$COL_READING = ? AND $COL_WORD = ? AND $COL_COUNT <= 1",
+                arrayOf(cleanReading, cleanWord)
+            )
+            db.execSQL(
+                "UPDATE $LEARNING_TABLE_NAME SET $COL_COUNT = $COL_COUNT - 1 " +
+                    "WHERE $COL_READING = ? AND $COL_WORD = ? AND $COL_COUNT > 1",
+                arrayOf<Any>(cleanReading, cleanWord)
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     override fun getLearning(): List<CandidateLearningEntry> = allLearning()
 
     override fun getLearningCounts(readings: List<String>): Map<String, Int> {

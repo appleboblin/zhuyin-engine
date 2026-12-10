@@ -126,6 +126,20 @@ class InMemoryUserDictionaryStore(
         )
     }
 
+    override fun unrecordSelection(reading: String, word: String) {
+        val cleanReading = reading.trim()
+        val cleanWord = word.trim()
+        if (cleanReading.isEmpty() || cleanWord.isEmpty()) return
+
+        val key = cleanReading to cleanWord
+        val previous = learning[key] ?: return
+        if (previous.count <= 1) {
+            learning.remove(key)
+        } else {
+            learning[key] = previous.copy(count = previous.count - 1)
+        }
+    }
+
     override fun getLearning(): List<CandidateLearningEntry> = allLearning()
 
     override fun getLearningCounts(readings: List<String>): Map<String, Int> {

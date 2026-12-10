@@ -166,6 +166,50 @@ abstract class UserDictionaryStoreContract {
     }
 
     @Test
+    fun unrecordSelectionDecrementsOneCountAndRemovesTheRowAtZero() {
+        val clock = TestClock()
+        withStore(clock) { store ->
+            store.recordSelection("  ㄋㄧˇ  ", "  妳  ", 2)
+            val recorded = store.getLearning().single()
+            assertEquals(2, recorded.count)
+
+            clock.advance(10)
+            store.unrecordSelection("ㄋㄧˇ", "妳")
+            val decremented = store.getLearning().single()
+            assertEquals(1, decremented.count)
+            // Undoing the last record leaves the row's time alone: a decrement
+            // must not look like a fresh pick when counts are compared.
+            assertEquals(recorded.updatedAt, decremented.updatedAt)
+
+            store.unrecordSelection(" ㄋㄧˇ ", " 妳 ")
+            assertEquals(0, store.learningEntryCount())
+        }
+    }
+
+    @Test
+    fun unrecordSelectionIgnoresMissingRowsAndBlankKeys() {
+        withStore { store ->
+            store.recordSelection("ㄋㄧˇ", "妳")
+            store.recordSelection("@next:你", "妳")
+
+            store.unrecordSelection("ㄋㄧ", "妳")
+            store.unrecordSelection(" ", "妳")
+            store.unrecordSelection("ㄋㄧˇ", " ")
+            assertEquals(2, store.learningEntryCount())
+
+            store.unrecordSelection("ㄋㄧˇ", "妳")
+            val remaining = store.getLearning().single()
+            assertEquals("@next:你", remaining.reading)
+            assertEquals("妳", remaining.word)
+            assertEquals(1, remaining.count)
+
+            // A row that is already gone stays gone.
+            store.unrecordSelection("ㄋㄧˇ", "妳")
+            assertEquals(1, store.learningEntryCount())
+        }
+    }
+
+    @Test
     fun learningCountsSumAcrossReadings() {
         withStore { store ->
             store.recordSelection("ㄋㄧˇ", "你", 2)
