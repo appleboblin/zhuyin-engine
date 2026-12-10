@@ -11,6 +11,7 @@ package io.github.appleboblin.zhuyin
 import java.nio.file.Files
 import java.nio.file.Path
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -297,6 +298,76 @@ class ZhuyinSessionBundledTest {
             session.pick(session.candidates.indexOfFirst { it.text == "我們的" }).commit
         )
         assertEquals("", session.composing)
+    }
+
+    @Test
+    fun bundledAlternativesForTheSyllableAsTyped() {
+        val session = session()
+        session.typeReading("ㄨㄛˇㄏㄣˇㄏㄠˇ")
+
+        val first = requireNotNull(session.alternativeReadings())
+        assertEquals("ㄨㄛˇ", first.reading)
+        assertEquals("ㄨㄛˇ", first.readings.first())
+        assertTrue("expected ㄨ among ${first.readings}", "ㄨ" in first.readings)
+
+        val second = requireNotNull(session.alternativeReadings(1))
+        assertEquals("ㄏㄣˇ", second.reading)
+        assertEquals("ㄏㄣˇ", second.readings.first())
+        assertTrue("expected ㄏㄟˇ among ${second.readings}", "ㄏㄟˇ" in second.readings)
+        assertTrue("expected ㄏㄤˇ among ${second.readings}", "ㄏㄤˇ" in second.readings)
+        assertEquals(second.readings.size, second.readings.distinct().size)
+        assertTrue("too many alternatives: ${second.readings}", second.readings.size <= 5)
+    }
+
+    @Test
+    fun pickingTheDroppedSymbolsCandidatesConvertsOnlyThatSyllableAndIsNotLearned() {
+        val store = InMemoryUserDictionaryStore()
+        val session = ZhuyinSession(sharedLexicon, store).apply {
+            personalized = true
+            learning = true
+        }
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        val alternatives = requireNotNull(session.alternativeReadings(0))
+        assertTrue("expected ㄨ among ${alternatives.readings}", "ㄨ" in alternatives.readings)
+        assertTrue(session.chooseAlternative(0, "ㄨ"))
+        assertEquals("ㄨ", session.chosenAlternative)
+
+        val candidates = session.candidates
+        assertTrue(candidates.isNotEmpty())
+        assertTrue(candidates.all { it.start == 0 && it.end == 3 && it.alternative })
+        assertTrue("expected 無 among ${candidates.map { it.text }}",
+            candidates.any { it.text == "無" })
+
+        val wu = candidates.indexOfFirst { it.text == "無" }
+        assertEquals(SessionEdit("", "無ㄇㄣˊ", 4, 4, 1), session.pick(wu))
+        assertEquals("無ㄇㄣˊ", session.composing)
+        assertEquals(1, session.convertedLength)
+        assertNull(session.chosenAlternative)
+
+        assertEquals(SessionEdit("無門", "", 0, 0), session.pick(0))
+        assertEquals(
+            listOf("ㄇㄣˊ" to "門"),
+            store.getLearning().map { it.reading to it.word }
+        )
+    }
+
+    @Test
+    fun singleCharactersOnlyLimitsTheBundledCandidates() {
+        val session = session()
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+        assertTrue(
+            "expected a multi-character candidate, got ${session.candidates.map { it.text }}",
+            session.candidates.any { it.text.codePointCount(0, it.text.length) > 1 }
+        )
+
+        session.singleCharactersOnly = true
+
+        val single = session.candidates
+        assertTrue("expected single-character candidates", single.isNotEmpty())
+        assertTrue(single.all { it.text.codePointCount(0, it.text.length) == 1 })
+        assertEquals(SessionEdit("", "我ㄇㄣˊ", 4, 4, 1), session.pick(0))
+        assertEquals(SessionEdit("我門", "", 0, 0), session.pick(0))
     }
 
     private companion object {

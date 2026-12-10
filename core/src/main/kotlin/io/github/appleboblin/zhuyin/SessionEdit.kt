@@ -29,7 +29,13 @@ data class Candidate(
      * syllable, and picking it replaces that syllable. A near match is never
      * learned.
      */
-    val nearMatch: Boolean = false
+    val nearMatch: Boolean = false,
+    /**
+     * True for a candidate shown under a syllable alternative: the reading was
+     * offered for a mistyped syllable, so picking it replaces only that
+     * syllable and is never learned.
+     */
+    val alternative: Boolean = false
 )
 
 /**

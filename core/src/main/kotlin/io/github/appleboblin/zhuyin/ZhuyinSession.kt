@@ -38,6 +38,11 @@ package io.github.appleboblin.zhuyin
  * session never picks a candidate for a cursor move. See [SessionEdit] for the
  * selection mapping.
  *
+ * The candidate column works on one syllable at a time through
+ * [alternativeReadings], [chooseAlternative] and [singleCharactersOnly]. A pick
+ * under an alternative replaces only that syllable's span and is not learned,
+ * neither as a pick nor as a next-word pair.
+ *
  * The session is not thread-safe: call it from one thread, as Dynamic did on
  * the input thread. [reset] starts a new field and clears the next-word context
  * and caches; [forgetContext] tells it that something outside moved the text or
@@ -96,6 +101,16 @@ class ZhuyinSession(
     // What the last commit recorded, so the first Backspace after it can take
     // that learning back. Any later key, pick, caret move or reset drops it.
     private var lastCommitLearning: LastCommitLearning? = null
+
+    // The syllable alternative whose candidates are shown, tied to the exact
+    // reading it was chosen for. A key that changes the reading drops it.
+    private data class AlternativeChoice(
+        val raw: String,
+        val start: Int,
+        val end: Int,
+        val reading: String
+    )
+    private var alternativeChoice: AlternativeChoice? = null
 
     private data class LastCommitLearning(
         // The store calls made by the commit, in order, including next-word pairs.
@@ -245,13 +260,90 @@ class ZhuyinSession(
                 start = convertedText.length + choice.start,
                 end = convertedText.length + choice.end,
                 provisional = choice.isProvisional,
-                nearMatch = choice.isNearMatch
+                nearMatch = choice.isNearMatch,
+                alternative = choice.isAlternative
             )
         }
 
     /** The highlighted candidate, or -1 when there are none. */
     val selectedIndex: Int
         get() = selectedCandidateIndex
+
+    /**
+     * The readings the candidate column offers for the syllable at
+     * [syllableIndex] of the unconverted reading, or `null` when there is no
+     * such syllable. Index 0 is the first syllable not yet converted, which is
+     * the column's default; pass another index to work on a later syllable.
+     *
+     * [SyllableAlternatives.readings] starts with the syllable as typed, then
+     * up to [SyllableAlternatives.MAX_ALTERNATIVES] readings: a neighbouring
+     * key on the Da Qian layout swapped in for the syllable's last symbol,
+     * another tone, or the last symbol dropped. Each alternative is kept only
+     * when the session has candidates for it.
+     */
+    fun alternativeReadings(syllableIndex: Int = 0): SyllableAlternatives? {
+        val segments = splitSegments(composingText.toString())
+        val segment = segments.getOrNull(syllableIndex) ?: return null
+        if (segment.text.length == 1 && segment.text[0] in TONE_CHARS) return null
+        val offset = convertedText.length
+        return SyllableAlternatives(
+            reading = segment.text,
+            start = offset + segment.start,
+            end = offset + segment.end,
+            readings = alternativesFor(segment.text)
+        )
+    }
+
+    /**
+     * Shows the candidates for [reading], one of [alternativeReadings] for the
+     * syllable at [syllableIndex]. The syllable as typed clears the choice, and
+     * so does [clearAlternative]. Returns false when [reading] is not offered.
+     *
+     * A pick under the choice replaces only that syllable's span and is never
+     * learned, neither as a pick nor as a next-word pair.
+     */
+    fun chooseAlternative(syllableIndex: Int, reading: String): Boolean {
+        clearLastCommitLearning()
+        val alternatives = alternativeReadings(syllableIndex) ?: return false
+        if (reading !in alternatives.readings) return false
+        if (reading == alternatives.reading) {
+            clearAlternative()
+            return true
+        }
+        val segment = splitSegments(composingText.toString()).getOrNull(syllableIndex)
+            ?: return false
+        alternativeChoice = AlternativeChoice(
+            raw = composingText.toString(),
+            start = segment.start,
+            end = segment.end,
+            reading = reading
+        )
+        refreshCandidates(resetSelection = true)
+        return true
+    }
+
+    /** Goes back to the normal candidate list. */
+    fun clearAlternative() {
+        if (alternativeChoice == null) return
+        clearLastCommitLearning()
+        alternativeChoice = null
+        if (composingText.isNotEmpty()) refreshCandidates(resetSelection = true)
+    }
+
+    /** The reading chosen for the column, or `null` while the normal list shows. */
+    val chosenAlternative: String?
+        get() = alternativeChoice?.reading
+
+    /**
+     * True shows only single-character candidates, as the column's 單字 does.
+     * Changing it refreshes [candidates]. It combines with [chooseAlternative].
+     */
+    var singleCharactersOnly: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (composingText.isNotEmpty()) refreshCandidates(resetSelection = true)
+        }
 
     /**
      * Suggestions for the word just committed, shown while nothing is
@@ -568,6 +660,11 @@ class ZhuyinSession(
 
     private fun pickInternal(index: Int, recordLearning: Boolean): SessionEdit {
         val choice = candidateChoices.getOrNull(index) ?: return currentEdit()
+        // A normal pick converts a prefix of the reading. An alternative for a
+        // later syllable is not a prefix, so it commits the reading before it.
+        if (choice.isAlternative && choice.start > 0) {
+            return pickAlternativeAfterPrefix(choice)
+        }
         val selection = CompositionEditing.candidateSelection(
             raw = composingText.toString(),
             start = choice.start,
@@ -581,9 +678,10 @@ class ZhuyinSession(
                 start = choice.start,
                 text = selection.committedText,
                 provisional = choice.isProvisional,
-                // A near match is a mistype correction: it is never learned,
-                // neither as a pick nor as the word before a next-word pair.
-                recordLearning = recordLearning && !choice.isNearMatch,
+                // A near match or an alternative is a mistype correction: it is
+                // never learned, neither as a pick nor as the word before a
+                // next-word pair.
+                recordLearning = recordLearning && !choice.isNearMatch && !choice.isAlternative,
                 learnAllowed = personalized && learning,
                 personalizedAtPick = personalized
             )
@@ -600,6 +698,32 @@ class ZhuyinSession(
         recomputePageFromComposing()
         refreshCandidates(resetSelection = true)
         return currentEdit()
+    }
+
+    /**
+     * Picks an alternative for a syllable after the reading's start. The
+     * composition keeps converted text only as a prefix, so the reading before
+     * the syllable commits as typed and the candidate replaces just the chosen
+     * span; the reading after it stays composing. The alternative itself is
+     * never learned and clears the next-word context, so it starts no pair.
+     */
+    private fun pickAlternativeAfterPrefix(choice: CandidateChoice): SessionEdit {
+        val raw = composingText.toString()
+        val prefix = raw.substring(0, choice.start)
+        val suffix = raw.substring(choice.end)
+        val commit = convertedText.toString() + prefix + choice.text
+        val picks = pendingPicks.toList()
+        resetToInitial()
+        recordPicks(picks)
+        clearNextWordContext()
+        composingText.append(suffix)
+        composingSelectionStart = composingText.length
+        composingSelectionEnd = composingText.length
+        if (composingText.isEmpty()) return currentEdit(commit)
+        correctingWordByWord = true
+        recomputePageFromComposing()
+        refreshCandidates(resetSelection = true)
+        return currentEdit(commit)
     }
 
     private fun commitPending(): SessionEdit {
@@ -675,26 +799,99 @@ class ZhuyinSession(
     private fun refreshCandidates(resetSelection: Boolean) {
         val raw = composingText.toString()
         if (raw.isEmpty()) {
+            alternativeChoice = null
             candidateChoices = emptyList()
             selectedCandidateIndex = -1
             nextWordSuggestions = emptyList()
             return
         }
-        val match = ZhuyinComposition.resolveLeadingCandidates(
-            raw = raw,
-            segments = splitSegments(raw),
-            preferredPrefixCandidatesForReading = ::userCandidatesForKey,
-            prefixCandidatesForReading = ::prefixCandidatesForKey,
-            wordByWord = correctingWordByWord,
-            candidatesForReading = ::getSortedCandidates
-        )
-        candidateChoices = expandedCandidates(match?.choices.orEmpty(), raw)
+        // Keep the column's choice only while the reading is exactly the one it
+        // was made for; any key that changes the reading drops it.
+        val choice = alternativeChoice?.takeIf {
+            it.raw == raw && it.start in 0 until it.end && it.end <= raw.length
+        }
+        alternativeChoice = choice
+        val choices = if (choice != null) {
+            alternativeCandidates(choice)
+        } else {
+            val match = ZhuyinComposition.resolveLeadingCandidates(
+                raw = raw,
+                segments = splitSegments(raw),
+                preferredPrefixCandidatesForReading = ::userCandidatesForKey,
+                prefixCandidatesForReading = ::prefixCandidatesForKey,
+                wordByWord = correctingWordByWord,
+                candidatesForReading = ::getSortedCandidates
+            )
+            expandedCandidates(match?.choices.orEmpty(), raw)
+        }
+        candidateChoices = if (singleCharactersOnly) {
+            choices.filter { isSingleCharacter(it.text) }
+        } else {
+            choices
+        }
         selectedCandidateIndex = when {
             candidateChoices.isEmpty() -> -1
             resetSelection || selectedCandidateIndex !in candidateChoices.indices -> 0
             else -> selectedCandidateIndex
         }
     }
+
+    /**
+     * The candidates for the chosen alternative's reading, each covering only
+     * the chosen syllable's span.
+     */
+    private fun alternativeCandidates(choice: AlternativeChoice): List<CandidateChoice> =
+        getSortedCandidates(choice.reading).map { word ->
+            CandidateChoice(
+                text = word,
+                reading = choice.reading,
+                start = choice.start,
+                end = choice.end,
+                isAlternative = true
+            )
+        }
+
+    /**
+     * The typed syllable and up to [SyllableAlternatives.MAX_ALTERNATIVES]
+     * alternatives that have candidates: neighbouring keys for the last symbol
+     * in the Da Qian layout, then the last symbol dropped, then the other
+     * tones in tone order. The order is the order the column shows them.
+     */
+    private fun alternativesFor(syllable: String): List<String> {
+        val readings = linkedSetOf(syllable)
+        val tone = syllable.lastOrNull()?.takeIf { it in TONE_CHARS }
+        val base = if (tone != null) syllable.dropLast(1) else syllable
+        if (base.isEmpty()) return readings.toList()
+
+        val prefix = base.dropLast(1)
+        for (neighbour in DaQianLayout.neighboursOf(base.last())) {
+            if (readings.size > SyllableAlternatives.MAX_ALTERNATIVES) break
+            addAlternative(readings, prefix + neighbour + tone?.toString().orEmpty())
+        }
+        // Dropping the last symbol drops its tone too, so ㄨㄛˇ gives ㄨ.
+        if (readings.size <= SyllableAlternatives.MAX_ALTERNATIVES && base.length > 1) {
+            addAlternative(readings, prefix)
+        }
+        if (tone != null) {
+            val index = TONE_ORDER.indexOf(tone)
+            for (step in 1 until TONE_ORDER.size) {
+                if (readings.size > SyllableAlternatives.MAX_ALTERNATIVES) break
+                addAlternative(readings, base + TONE_ORDER[(index + step) % TONE_ORDER.size])
+            }
+        }
+        return readings.toList()
+    }
+
+    private fun addAlternative(readings: MutableSet<String>, reading: String) {
+        if (reading in readings) return
+        // A real syllable's key has characters. A toneless key can also hold
+        // whole phrases (ㄨㄧ is 無意/五億), so require a single character; that
+        // still keeps ㄏㄟˇ, whose only candidates come from its toneless ㄏㄟ.
+        if (getSortedCandidates(reading).any(::isSingleCharacter)) readings.add(reading)
+    }
+
+    private fun isSingleCharacter(value: String): Boolean =
+        value.isNotEmpty() && value.codePointCount(0, value.length) == 1
 
     /**
      * Adds Gboard's later candidate groups after the ones the composition
@@ -1030,6 +1227,8 @@ class ZhuyinSession(
         candidateChoices = emptyList()
         selectedCandidateIndex = -1
         showFinalPage = false
+        alternativeChoice = null
+        singleCharactersOnly = false
     }
 
     private fun lookupVariants(raw: String): List<String> {
@@ -1141,7 +1340,8 @@ class ZhuyinSession(
         private const val NEUTRAL_PARTICLE_SLOT = 2
         private const val FIRST_TONE = "ˉ"
         private const val NEUTRAL_TONE_CHAR = '˙'
-        private val TONE_CHARS = setOf('ˉ', '˙', 'ˊ', 'ˇ', 'ˋ')
+        private val TONE_ORDER = listOf('ˉ', 'ˊ', 'ˇ', 'ˋ', '˙')
+        private val TONE_CHARS = TONE_ORDER.toSet()
         private val STANDALONE_FINALS = setOf(
             "ㄚ", "ㄛ", "ㄜ", "ㄝ", "ㄞ", "ㄟ", "ㄠ", "ㄡ",
             "ㄢ", "ㄣ", "ㄤ", "ㄥ", "ㄦ", "ㄧ", "ㄨ", "ㄩ"
