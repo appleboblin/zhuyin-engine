@@ -21,7 +21,9 @@ internal data class CandidateChoice(
     val end: Int,
     val isProvisional: Boolean = false,
     /** A near match: only part of the first syllable matches, so a pick is never learned. */
-    val isNearMatch: Boolean = false
+    val isNearMatch: Boolean = false,
+    /** A candidate under a syllable alternative: picking it is never learned. */
+    val isAlternative: Boolean = false
 )
 
 internal data class CandidateMatch(
