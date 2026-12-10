@@ -151,7 +151,8 @@ class ZhuyinSessionBundledTest {
         assertEquals(texts.size, texts.distinct().size)
 
         val firstSyllableWords = candidates.filter {
-            it.reading == "ㄨㄛˇ" && it.text.codePointCount(0, it.text.length) > 1
+            it.reading == "ㄨㄛˇ" && !it.nearMatch &&
+                it.text.codePointCount(0, it.text.length) > 1
         }
         assertTrue("expected first-syllable words, got $texts", firstSyllableWords.isNotEmpty())
         assertTrue(firstSyllableWords.all { it.text.startsWith("我") })
@@ -210,6 +211,79 @@ class ZhuyinSessionBundledTest {
             session.pick(session.candidates.indexOfFirst { it.text == "婐" })
         )
         assertEquals("婐ㄇㄣˊ", session.composing)
+        assertEquals("ㄇㄣˊ", session.composing.drop(session.convertedLength))
+    }
+
+    @Test
+    fun longerReadingEndsWithNearMatchesAfterEveryAddedGroup() {
+        val session = session()
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        val candidates = session.candidates
+        val texts = candidates.map { it.text }
+        assertEquals(texts.size, texts.distinct().size)
+        assertTrue("expected near matches after the groups, got $texts", texts.size > 73)
+
+        val firstNear = candidates.indexOfFirst { it.text == "於" }
+        assertTrue("expected 於 among the near matches, got $texts", firstNear >= 0)
+        assertTrue(
+            "near matches must follow the last first-syllable word",
+            firstNear > texts.indexOf("我不餓")
+        )
+
+        val near = candidates.drop(firstNear)
+        val nearTexts = near.map { it.text }
+        val prefixWords = sharedLexicon.prefixCandidates("ㄨ", 200).toSet()
+        assertTrue(candidates.take(firstNear).none { it.nearMatch })
+        assertTrue(near.all {
+            it.nearMatch && it.reading == "ㄨㄛˇ" && it.start == 0 && it.end == 3
+        })
+        assertTrue(near.all { it.text in prefixWords })
+        for (nearText in nearTexts) {
+            assertEquals(nearText, texts.indexOf(nearText), texts.lastIndexOf(nearText))
+        }
+        assertTrue("expected near-match words, got $nearTexts", near.any {
+            it.text.codePointCount(0, it.text.length) > 1
+        })
+        assertTrue(
+            listOf("無", "為", "外", "無知").all { it in nearTexts }
+        )
+    }
+
+    @Test
+    fun pickingANearMatchLeavesTheRestComposingAndIsNotLearned() {
+        val store = InMemoryUserDictionaryStore()
+        val session = ZhuyinSession(sharedLexicon, store).apply {
+            personalized = true
+            learning = true
+        }
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        val index = session.candidates.indexOfFirst { it.text == "無" }
+        assertTrue("expected 無 among the candidates", index >= 0)
+        assertEquals(0, session.candidates[index].start)
+        assertEquals(3, session.candidates[index].end)
+
+        assertEquals(SessionEdit("", "無ㄇㄣˊ", 4, 4, 1), session.pick(index))
+        assertEquals("ㄇㄣˊ", session.composing.drop(session.convertedLength))
+        assertEquals(SessionEdit("無門", "", 0, 0), session.pick(0))
+
+        assertEquals(
+            listOf("ㄇㄣˊ" to "門"),
+            store.getLearning().map { it.reading to it.word }
+        )
+    }
+
+    @Test
+    fun pickingTheFirstSyllableCharacterLeavesTheRestWhenNearMatchesAreOffered() {
+        val session = session()
+        session.typeReading("ㄨㄛˇㄇㄣˊ")
+
+        assertTrue("expected near matches in the list", session.candidates.any { it.text == "無" })
+        assertEquals(
+            SessionEdit("", "婐ㄇㄣˊ", 4, 4, 1),
+            session.pick(session.candidates.indexOfFirst { it.text == "婐" })
+        )
         assertEquals("ㄇㄣˊ", session.composing.drop(session.convertedLength))
     }
 

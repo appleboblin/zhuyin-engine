@@ -23,7 +23,13 @@ data class Candidate(
     val start: Int,
     val end: Int,
     /** True when the dictionary had no exact reading and the text is a best guess. */
-    val provisional: Boolean
+    val provisional: Boolean,
+    /**
+     * True for a near match: the candidate's reading only starts like the first
+     * syllable, and picking it replaces that syllable. A near match is never
+     * learned.
+     */
+    val nearMatch: Boolean = false
 )
 
 /**
