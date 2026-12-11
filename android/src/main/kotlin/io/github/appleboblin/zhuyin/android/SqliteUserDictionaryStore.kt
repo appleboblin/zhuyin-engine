@@ -41,9 +41,11 @@ class SqliteUserDictionaryStore(
     }
 
     override fun onCreate(db: SQLiteDatabase) {
+        // Two helpers can open a new file at once and both run onCreate, so
+        // every create here must be safe to repeat (issue #29).
         db.execSQL(
             """
-            CREATE TABLE $TABLE_NAME (
+            CREATE TABLE IF NOT EXISTS $TABLE_NAME (
                 $COL_ID INTEGER PRIMARY KEY AUTOINCREMENT,
                 $COL_ZHUYIN TEXT NOT NULL,
                 $COL_WORD TEXT NOT NULL,
@@ -53,8 +55,8 @@ class SqliteUserDictionaryStore(
             )
             """.trimIndent()
         )
-        db.execSQL("CREATE INDEX idx_user_dict_zhuyin ON $TABLE_NAME($COL_ZHUYIN)")
-        db.execSQL("CREATE INDEX idx_user_dict_word ON $TABLE_NAME($COL_WORD)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_user_dict_zhuyin ON $TABLE_NAME($COL_ZHUYIN)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_user_dict_word ON $TABLE_NAME($COL_WORD)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -571,9 +573,10 @@ class SqliteUserDictionaryStore(
         name: String
     ) : SQLiteOpenHelper(context, name, null, LEARNING_DATABASE_VERSION) {
         override fun onCreate(db: SQLiteDatabase) {
+            // Safe to run twice, for the same reason as the word-list one.
             db.execSQL(
                 """
-                CREATE TABLE $LEARNING_TABLE_NAME (
+                CREATE TABLE IF NOT EXISTS $LEARNING_TABLE_NAME (
                     $COL_READING TEXT NOT NULL,
                     $COL_WORD TEXT NOT NULL,
                     $COL_COUNT INTEGER NOT NULL DEFAULT 0,
@@ -583,7 +586,7 @@ class SqliteUserDictionaryStore(
                 """.trimIndent()
             )
             db.execSQL(
-                "CREATE INDEX idx_candidate_learning_updated " +
+                "CREATE INDEX IF NOT EXISTS idx_candidate_learning_updated " +
                     "ON $LEARNING_TABLE_NAME($COL_UPDATED_AT DESC)"
             )
         }
