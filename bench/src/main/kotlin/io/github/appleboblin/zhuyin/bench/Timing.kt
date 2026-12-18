@@ -10,9 +10,9 @@ package io.github.appleboblin.zhuyin.bench
 import io.github.appleboblin.zhuyin.ZhuyinDictionary
 import io.github.appleboblin.zhuyin.ZhuyinLexicon
 import io.github.appleboblin.zhuyin.ZhuyinSession
-import java.nio.ByteBuffer
-import java.nio.file.Files
+import java.nio.channels.FileChannel
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.util.Locale
 
 private const val PREFIX_LIMIT = 18
@@ -24,12 +24,18 @@ private const val SYMBOLS = "ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕ
 private const val TONES = "ˉ˙ˊˇˋ"
 
 internal fun runTiming(dataDir: Path) {
-    val dictionaryBytes = ByteBuffer.wrap(
-        Files.readAllBytes(dataDir.resolve("zhuyin_cedict.tsv"))
-    ).asReadOnlyBuffer()
+    val dictionaryBytes = FileChannel.open(
+        dataDir.resolve("zhuyin_cedict.tsv"),
+        StandardOpenOption.READ
+    ).use { channel ->
+        channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size())
+    }
     val loadStart = System.nanoTime()
     ZhuyinDictionary.initialize(dictionaryBytes)
     val loadNanos = System.nanoTime() - loadStart
+    // Match the app's background warmup, but wait here so the timed lookups
+    // measure the ready line index instead of the pre-index fallback.
+    ZhuyinDictionary.preloadForTyping(PREFIX_LIMIT).get()
 
     val lexicon = object : ZhuyinLexicon {
         override fun candidates(reading: String): List<String>? =
