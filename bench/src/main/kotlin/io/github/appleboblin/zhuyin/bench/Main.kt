@@ -20,14 +20,17 @@ import kotlin.system.exitProcess
 private const val FIRST_TONE = 'ˉ'
 
 fun main(args: Array<String>) {
+    if (args.firstOrNull() == "--timing") {
+        runTiming(args.getOrNull(1)?.let(Path::of) ?: defaultDataDir())
+        return
+    }
     val phrasesFile = args.getOrNull(0)?.let(Path::of)
     if (phrasesFile == null) {
         System.err.println("usage: bench <phrases.tsv> [data-dir]")
+        System.err.println("       bench --timing [data-dir]")
         exitProcess(2)
     }
-    val dataDir = args.getOrNull(1)?.let(Path::of)
-        ?: System.getProperty("zhuyin.data.dir")?.let(Path::of)
-        ?: Path.of("data")
+    val dataDir = args.getOrNull(1)?.let(Path::of) ?: defaultDataDir()
 
     val phrases = readPhrases(phrasesFile)
     val lexicon = BundledLexicon(
@@ -78,6 +81,9 @@ fun main(args: Array<String>) {
         }
     }
 }
+
+private fun defaultDataDir(): Path =
+    System.getProperty("zhuyin.data.dir")?.let(Path::of) ?: Path.of("data")
 
 private fun readPhrases(file: Path): List<Phrase> =
     Files.readAllLines(file, Charsets.UTF_8).mapIndexedNotNull { index, raw ->

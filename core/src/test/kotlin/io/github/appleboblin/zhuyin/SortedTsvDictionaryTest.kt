@@ -124,6 +124,27 @@ class SortedTsvDictionaryTest {
     }
 
     @Test
+    fun lookupWorksWithoutTrailingLineFeed() {
+        for (separator in listOf("\n", "\r\n")) {
+            val content = dictionaryText(
+                listOf(
+                    "ㄅ" to "不 八",
+                    "ㄇ" to "嗎 媽",
+                    "ㄅㄚ" to "八 巴"
+                ),
+                lineSeparator = separator
+            ).removeSuffix(separator)
+            val reader = SortedTsvDictionary(content.toByteArray(Charsets.UTF_8))
+
+            assertEquals(listOf("八", "巴"), reader.getCandidates("ㄅㄚ"))
+            assertEquals(listOf("不", "八"), reader.getCandidates("ㄅ"))
+            assertNull(reader.getCandidates("ㄇㄚ"))
+            assertEquals(listOf("八", "巴"), reader.getPrefixCandidates("ㄅㄚ", 5))
+            assertEquals(3, reader.keys.size)
+        }
+    }
+
+    @Test
     fun directByteBufferAndCrLfDecodeOnlyMatchedCandidates() {
         val content = dictionaryText(
             listOf(
@@ -224,6 +245,81 @@ class SortedTsvDictionaryTest {
         assertNull(reader.getCandidates("ㄅ9999"))
         assertNull(reader.getCandidates("ㄅㄅ0000x"))
     }
+
+    @Test
+    fun constructionDoesNotBuildLineIndexAndLookupsMatchAfterItIsReady() {
+        val content = dictionaryText(
+            listOf(
+                "ㄅ" to "不 八",
+                "ㄇ" to "嗎 媽",
+                "ㄅㄚ" to "八 巴",
+                "ㄇㄚ" to "嗎 媽",
+                "ㄅㄚˋ" to "爸",
+                "ㄇㄚˋ" to "罵"
+            )
+        ).toByteArray(Charsets.UTF_8)
+
+        val reader = SortedTsvDictionary(content)
+        assertFalse(reader.isLineIndexReady)
+        val before = lookups(reader)
+        assertFalse(reader.isLineIndexReady)
+        reader.prepareLineIndex()
+        assertTrue(reader.isLineIndexReady)
+        assertEquals(before, lookups(reader))
+
+        val indexedReader = SortedTsvDictionary(content)
+        indexedReader.prepareLineIndex()
+        assertEquals(before, lookups(indexedReader))
+    }
+
+    @Test
+    fun trailingBlankCrLfAndCommentLinesAreIgnored() {
+        val entries = listOf(
+            "ㄅ" to "不 八",
+            "ㄇ" to "嗎 媽",
+            "ㄅㄚ" to "八 巴",
+            "ㄇㄚ" to "嗎 媽"
+        )
+        val baseLf = dictionaryText(entries)
+        val baseCrLf = dictionaryText(entries, lineSeparator = "\r\n")
+        val contents = listOf(
+            "trailing blank line" to baseLf + "\n",
+            "trailing CRLF blank line" to baseCrLf + "\r\n",
+            "trailing comment line" to baseLf + "# note\n",
+            "trailing comment without newline" to baseLf + "# note"
+        )
+        for ((label, content) in contents) {
+            val reader = SortedTsvDictionary(content.toByteArray(Charsets.UTF_8))
+            assertFalse(label, reader.isLineIndexReady)
+            val before = lookups(reader)
+            assertEquals(label, 4, reader.keys.size)
+            reader.prepareLineIndex()
+            assertTrue(label, reader.isLineIndexReady)
+            assertEquals(label, before, lookups(reader))
+            assertEquals(label, listOf("八", "巴"), reader.getCandidates("ㄅㄚ"))
+            assertEquals(label, listOf("不", "八"), reader.getCandidates("ㄅ"))
+            assertNull(label, reader.getCandidates("missing"))
+
+            val indexed = SortedTsvDictionary(content.toByteArray(Charsets.UTF_8))
+            indexed.prepareLineIndex()
+            assertEquals(label, before, lookups(indexed))
+        }
+    }
+
+    private fun lookups(reader: SortedTsvDictionary): List<Any?> = listOf(
+        reader.getCandidates("ㄅ"),
+        reader.getCandidates("ㄅㄚ"),
+        reader.getCandidates("ㄅㄚˋ"),
+        reader.getCandidates("missing"),
+        reader.getCandidates(""),
+        reader.getPrefixCandidates("ㄅ", 5),
+        reader.getPrefixCandidates("ㄅㄚ", 5),
+        reader.getPrefixCandidates("ㄇ", 5),
+        reader.getPrefixCandidates("", 5),
+        reader.keys.toList(),
+        reader.keys.size,
+        reader.keySequence().toList()
+    )
 
     private fun readerOf(vararg entries: Pair<String, String>): SortedTsvDictionary =
         SortedTsvDictionary(dictionaryText(entries.toList()).toByteArray(Charsets.UTF_8))
