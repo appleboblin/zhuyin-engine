@@ -124,6 +124,27 @@ class SortedTsvDictionaryTest {
     }
 
     @Test
+    fun lookupWorksWithoutTrailingLineFeed() {
+        for (separator in listOf("\n", "\r\n")) {
+            val content = dictionaryText(
+                listOf(
+                    "ㄅ" to "不 八",
+                    "ㄇ" to "嗎 媽",
+                    "ㄅㄚ" to "八 巴"
+                ),
+                lineSeparator = separator
+            ).removeSuffix(separator)
+            val reader = SortedTsvDictionary(content.toByteArray(Charsets.UTF_8))
+
+            assertEquals(listOf("八", "巴"), reader.getCandidates("ㄅㄚ"))
+            assertEquals(listOf("不", "八"), reader.getCandidates("ㄅ"))
+            assertNull(reader.getCandidates("ㄇㄚ"))
+            assertEquals(listOf("八", "巴"), reader.getPrefixCandidates("ㄅㄚ", 5))
+            assertEquals(3, reader.keys.size)
+        }
+    }
+
+    @Test
     fun directByteBufferAndCrLfDecodeOnlyMatchedCandidates() {
         val content = dictionaryText(
             listOf(

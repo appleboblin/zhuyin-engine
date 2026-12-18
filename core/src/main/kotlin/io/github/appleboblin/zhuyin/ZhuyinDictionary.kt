@@ -124,9 +124,12 @@ internal fun readToBuffer(input: InputStream): ByteBuffer =
 /**
  * Low-memory reader for TSV rows sorted by `(Unicode code-point count, key)`.
  *
- * Lookups binary-search line boundaries directly in a read-only [ByteBuffer]. Only
- * the matched row is decoded into candidate strings; keys and values are not retained
- * as a process-wide object graph. Absolute buffer reads keep concurrent lookups safe.
+ * A line-start offset index is built once from the read-only [ByteBuffer], and
+ * lookups binary-search row indices rather than scanning bytes for line
+ * boundaries. Keys are compared as UTF-8 bytes without decoding them; only
+ * matched rows are decoded into candidate strings. Keys and values are not
+ * retained as a process-wide object graph. Absolute buffer reads keep
+ * concurrent lookups safe.
  */
 internal class SortedTsvDictionary(source: ByteBuffer) {
 
@@ -135,9 +138,8 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
     private val bytes: ByteBuffer = source.slice().asReadOnlyBuffer()
     private val byteCount: Int = bytes.limit()
     private val dataStart: Int = findDataStart()
-    private val lengthRanges: List<LengthRange> by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        buildLengthRanges()
-    }
+    private val lineStarts: IntArray = buildLineStarts()
+    private val lengthRanges: List<LengthRange> = buildLengthRanges()
     private val lookupCacheLock = Any()
     private val candidateCache = object : LinkedHashMap<String, List<String>>(
         LOOKUP_CACHE_CAPACITY,
@@ -190,8 +192,9 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
     /**
      * Returns a bounded set of candidates whose readings begin with [prefix].
      *
-     * The TSV is grouped by code-point length, so a tiny byte-range index plus a
-     * binary search per length avoids scanning or retaining the whole dictionary.
+     * The TSV is grouped by code-point length, so a tiny range index plus a
+     * binary search over row indices per length avoids scanning or retaining
+     * the whole dictionary.
      */
     fun getPrefixCandidates(prefix: String, limit: Int): List<String> {
         if (prefix.isEmpty() || limit <= 0) return emptyList()
@@ -202,19 +205,20 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
         }
 
         val prefixLength = prefix.codePointCount(0, prefix.length)
+        val prefixBytes = prefix.toByteArray(Charsets.UTF_8)
         val scores = linkedMapOf<String, PrefixCandidateScore>()
         var matchingRows = 0
         var firstSeen = 0
 
         for (range in lengthRanges) {
             if (range.codePointLength < prefixLength) continue
-            var start = findFirstPrefixLine(prefix, range) ?: continue
-            while (start < range.endExclusive && matchingRows < MAX_PREFIX_MATCHING_ROWS) {
-                val end = findLineEnd(start)
+            var lineIndex = findFirstPrefixLine(prefixBytes, range) ?: continue
+            while (lineIndex < range.endLineExclusive && matchingRows < MAX_PREFIX_MATCHING_ROWS) {
+                val start = lineStarts[lineIndex]
+                val end = lineEnd(lineIndex)
                 val tab = findTab(start, end)
                 if (tab <= start) break
-                val key = decode(start, tab)
-                if (!key.startsWith(prefix)) break
+                if (!keyStartsWith(start, tab, prefixBytes)) break
 
                 candidatesInLine(start, end)
                     .take(MAX_PREFIX_CANDIDATES_PER_ROW)
@@ -234,7 +238,7 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
                         score.bestRank = minOf(score.bestRank, rank)
                     }
                 matchingRows++
-                start = nextLineStart(end)
+                lineIndex++
             }
             if (matchingRows >= MAX_PREFIX_MATCHING_ROWS) break
         }
@@ -262,89 +266,142 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
     }
 
     fun keySequence(maxCodePointLength: Int = Int.MAX_VALUE): Sequence<String> = sequence {
-        var start = dataStart
-        while (start < byteCount) {
-            val end = findLineEnd(start)
+        for (lineIndex in lineStarts.indices) {
+            val start = lineStarts[lineIndex]
+            val end = lineEnd(lineIndex)
             val tab = findTab(start, end)
             if (tab > start) {
                 val key = decode(start, tab)
                 if (key.codePointCount(0, key.length) > maxCodePointLength) break
                 yield(key)
             }
-            start = nextLineStart(end)
         }
     }
 
     private fun findLine(target: String): LineBounds? {
-        var low = dataStart
-        var high = byteCount
+        val targetLength = target.codePointCount(0, target.length)
+        val range = lengthRanges.firstOrNull { it.codePointLength == targetLength }
+            ?: return null
+        val targetBytes = target.toByteArray(Charsets.UTF_8)
+        var low = range.firstLine
+        var high = range.endLineExclusive
         while (low < high) {
             val middle = low + (high - low) / 2
-            val lineStart = findLineStart(middle, low)
-            val lineEnd = findLineEnd(lineStart)
-            val tab = findTab(lineStart, lineEnd)
-            if (tab <= lineStart) return null
-
-            val lineKey = decode(lineStart, tab)
-            val comparison = compareKeys(lineKey, target)
+            val comparison = compareLineKey(middle, targetBytes)
             when {
-                comparison < 0 -> low = nextLineStart(lineEnd)
-                comparison > 0 -> high = lineStart
-                else -> return LineBounds(lineStart, lineEnd)
+                comparison < 0 -> low = middle + 1
+                comparison > 0 -> high = middle
+                else -> return LineBounds(lineStarts[middle], lineEnd(middle))
             }
         }
         return null
     }
 
-    private fun buildLengthRanges(): List<LengthRange> {
-        val result = mutableListOf<LengthRange>()
+    private fun buildLineStarts(): IntArray {
+        var starts = IntArray(1024)
+        var count = 0
         var start = dataStart
         while (start < byteCount) {
-            val end = findLineEnd(start)
-            val tab = findTab(start, end)
-            if (tab <= start) break
-            val key = decode(start, tab)
-            val length = key.codePointCount(0, key.length)
-            // Rows are sorted by length first: binary-search the next length
-            // boundary instead of decoding every row on first interactive use.
-            var low = nextLineStart(end)
-            var high = byteCount
+            if (count == starts.size) {
+                starts = starts.copyOf(starts.size * 2)
+            }
+            starts[count++] = start
+            start = nextLineStart(findLineEnd(start))
+        }
+        return if (count == starts.size) starts else starts.copyOf(count)
+    }
+
+    private fun buildLengthRanges(): List<LengthRange> {
+        val result = mutableListOf<LengthRange>()
+        var first = 0
+        while (first < lineStarts.size) {
+            val length = lineKeyCodePointLength(first)
+            check(length > 0) { "Malformed dictionary row" }
+            var low = first + 1
+            var high = lineStarts.size
             while (low < high) {
-                val lineStart = findLineStart(low + (high - low) / 2, low)
-                val lineEnd = findLineEnd(lineStart)
-                val lineTab = findTab(lineStart, lineEnd)
-                check(lineTab > lineStart) { "Malformed dictionary row" }
-                val middleKey = decode(lineStart, lineTab)
-                if (middleKey.codePointCount(0, middleKey.length) <= length) {
-                    low = nextLineStart(lineEnd)
+                val middle = low + (high - low) / 2
+                val middleLength = lineKeyCodePointLength(middle)
+                check(middleLength > 0) { "Malformed dictionary row" }
+                if (middleLength <= length) {
+                    low = middle + 1
                 } else {
-                    high = lineStart
+                    high = middle
                 }
             }
-            result.add(LengthRange(length, start, low))
-            start = low
+            result.add(LengthRange(length, first, low))
+            first = low
         }
         return result
     }
 
-    private fun findFirstPrefixLine(prefix: String, range: LengthRange): Int? {
-        var low = range.start
-        var high = range.endExclusive
+    private fun findFirstPrefixLine(prefixBytes: ByteArray, range: LengthRange): Int? {
+        var low = range.firstLine
+        var high = range.endLineExclusive
         while (low < high) {
             val middle = low + (high - low) / 2
-            val lineStart = findLineStart(middle, low)
-            val lineEnd = findLineEnd(lineStart)
-            val tab = findTab(lineStart, lineEnd)
-            if (tab <= lineStart) return null
-
-            val key = decode(lineStart, tab)
-            if (compareKeyToPrefix(key, prefix) < 0) {
-                low = nextLineStart(lineEnd)
+            if (compareLineKey(middle, prefixBytes) < 0) {
+                low = middle + 1
             } else {
-                high = lineStart
+                high = middle
             }
         }
-        return low.takeIf { it < range.endExclusive }
+        return low.takeIf { it < range.endLineExclusive }
+    }
+
+    /**
+     * Compares the key of [lineIndex] with [key] as UTF-8 bytes. UTF-8 byte
+     * order matches code-point order, and the length range is checked first, so
+     * this gives the same ordering as [compareKeys] without decoding the row.
+     * A row key that starts with [key] compares greater than [key] here.
+     */
+    private fun compareLineKey(lineIndex: Int, key: ByteArray): Int {
+        val start = lineStarts[lineIndex]
+        val end = lineEnd(lineIndex)
+        var position = start
+        var keyIndex = 0
+        while (position < end) {
+            val byte = byteAt(position)
+            if (byte == TAB) {
+                return if (keyIndex < key.size) -1 else 0
+            }
+            if (keyIndex >= key.size) return 1
+            val keyByte = key[keyIndex].toInt() and 0xFF
+            if (byte != keyByte) return byte.compareTo(keyByte)
+            position++
+            keyIndex++
+        }
+        return if (keyIndex < key.size) -1 else 0
+    }
+
+    private fun keyStartsWith(start: Int, tab: Int, prefix: ByteArray): Boolean {
+        if (tab - start < prefix.size) return false
+        for (index in prefix.indices) {
+            if (byteAt(start + index) != (prefix[index].toInt() and 0xFF)) return false
+        }
+        return true
+    }
+
+    private fun lineEnd(lineIndex: Int): Int {
+        if (lineIndex + 1 < lineStarts.size) return lineStarts[lineIndex + 1] - 1
+        val lastStart = lineStarts[lineIndex]
+        return if (byteCount > lastStart && byteAt(byteCount - 1) == LINE_FEED) {
+            byteCount - 1
+        } else {
+            byteCount
+        }
+    }
+
+    private fun lineKeyCodePointLength(lineIndex: Int): Int {
+        val start = lineStarts[lineIndex]
+        val end = lineEnd(lineIndex)
+        var count = 0
+        for (index in start until end) {
+            val byte = byteAt(index)
+            if (byte == TAB) return if (index <= start) -1 else count
+            if ((byte and 0xC0) != 0x80) count++
+        }
+        return -1
     }
 
     private fun candidatesInLine(start: Int, end: Int): List<String> {
@@ -378,12 +435,6 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
         return true
     }
 
-    private fun findLineStart(index: Int, floor: Int): Int {
-        var cursor = index.coerceAtMost(byteCount - 1)
-        while (cursor > floor && byteAt(cursor - 1) != LINE_FEED) cursor--
-        return cursor
-    }
-
     private fun findLineEnd(start: Int): Int {
         var cursor = start
         while (cursor < byteCount && byteAt(cursor) != LINE_FEED) cursor++
@@ -412,11 +463,9 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
 
     private fun countEntries(): Int {
         var count = 0
-        var start = dataStart
-        while (start < byteCount) {
-            val end = findLineEnd(start)
-            if (findTab(start, end) > start) count++
-            start = nextLineStart(end)
+        for (lineIndex in lineStarts.indices) {
+            val start = lineStarts[lineIndex]
+            if (findTab(start, lineEnd(lineIndex)) > start) count++
         }
         return count
     }
@@ -427,8 +476,8 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
 
     private data class LengthRange(
         val codePointLength: Int,
-        val start: Int,
-        val endExclusive: Int
+        val firstLine: Int,
+        val endLineExclusive: Int
     )
 
     private data class PrefixCandidateScore(
@@ -452,21 +501,6 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
         private const val MAX_PREFIX_MATCHING_ROWS = 64
         private const val MAX_PREFIX_CANDIDATES_PER_ROW = 4
         private const val LOOKUP_CACHE_CAPACITY = 256
-
-        private fun compareKeyToPrefix(key: String, prefix: String): Int {
-            var keyIndex = 0
-            var prefixIndex = 0
-            while (keyIndex < key.length && prefixIndex < prefix.length) {
-                val keyCodePoint = key.codePointAt(keyIndex)
-                val prefixCodePoint = prefix.codePointAt(prefixIndex)
-                if (keyCodePoint != prefixCodePoint) {
-                    return keyCodePoint.compareTo(prefixCodePoint)
-                }
-                keyIndex += Character.charCount(keyCodePoint)
-                prefixIndex += Character.charCount(prefixCodePoint)
-            }
-            return if (prefixIndex == prefix.length) 0 else -1
-        }
 
         internal fun compareKeys(left: String, right: String): Int {
             val lengthComparison = left.codePointCount(0, left.length)

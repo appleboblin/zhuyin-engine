@@ -50,6 +50,12 @@ That builds every module and runs all the tests, as CI does. To run the benchmar
 ./gradlew :bench:run --args="bench/phrases.tsv"
 ```
 
+To print dictionary load, long-typing and cold prefix-lookup timings (no threshold, useful before and after a lookup change):
+
+```
+./gradlew :bench:run --args="--timing"
+```
+
 ## Licence
 
 The code is Apache-2.0 (`LICENSE`). Most of it is ported from Dynamic Zhuyin Keyboard, also Apache-2.0; each ported file says where it came from.
