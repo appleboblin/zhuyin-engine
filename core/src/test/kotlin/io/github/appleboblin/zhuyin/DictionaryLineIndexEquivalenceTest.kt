@@ -13,6 +13,7 @@ import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.Path
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DictionaryLineIndexEquivalenceTest {
@@ -28,6 +29,8 @@ class DictionaryLineIndexEquivalenceTest {
     fun indexedLookupsMatchLegacyByteWalkingOnBundledDictionary() {
         val source = readToBuffer(Files.newInputStream(dictionaryFile))
         val indexed = SortedTsvDictionary(source)
+        indexed.prepareLineIndex()
+        assertTrue(indexed.isLineIndexReady)
         val legacy = LegacySortedTsvDictionary(source)
 
         val rangeEdges = lengthRangeEdges(indexed.keys)
