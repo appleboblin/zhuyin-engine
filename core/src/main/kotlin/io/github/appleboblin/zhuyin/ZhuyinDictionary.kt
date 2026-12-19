@@ -37,9 +37,14 @@ object ZhuyinDictionary {
      * Call [initialize] first. Queries remain correct when typing begins before this
      * optional warmup completes.
      */
-    internal fun preloadForTyping(prefixLimit: Int): Future<Unit> = synchronized(preloadLock) {
+    internal fun preloadForTyping(
+        prefixLimit: Int,
+        onLineIndexPrepared: ((Long) -> Unit)? = null
+    ): Future<Unit> = synchronized(preloadLock) {
         typingPreload ?: FutureTask<Unit> {
+            val lineIndexStart = System.nanoTime()
             dictionary?.prepareLineIndex()
+            onLineIndexPrepared?.invoke(System.nanoTime() - lineIndexStart)
             metadata()
             for (symbol in ZHUYIN_CHARS) getPrefixCandidates(symbol.toString(), prefixLimit)
         }.also { task ->
