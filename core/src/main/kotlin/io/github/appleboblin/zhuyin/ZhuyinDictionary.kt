@@ -37,9 +37,14 @@ object ZhuyinDictionary {
      * Call [initialize] first. Queries remain correct when typing begins before this
      * optional warmup completes.
      */
-    internal fun preloadForTyping(prefixLimit: Int): Future<Unit> = synchronized(preloadLock) {
+    internal fun preloadForTyping(
+        prefixLimit: Int,
+        onLineIndexPrepared: ((Long) -> Unit)? = null
+    ): Future<Unit> = synchronized(preloadLock) {
         typingPreload ?: FutureTask<Unit> {
+            val lineIndexStart = System.nanoTime()
             dictionary?.prepareLineIndex()
+            onLineIndexPrepared?.invoke(System.nanoTime() - lineIndexStart)
             metadata()
             for (symbol in ZHUYIN_CHARS) getPrefixCandidates(symbol.toString(), prefixLimit)
         }.also { task ->
@@ -134,9 +139,18 @@ internal fun readToBuffer(input: InputStream): ByteBuffer =
  * candidate strings. Keys and values are not retained as a process-wide object
  * graph. Per-thread buffer views keep concurrent lookups safe.
  */
-internal class SortedTsvDictionary(source: ByteBuffer) {
+internal class SortedTsvDictionary(
+    source: ByteBuffer,
+    private val chunkSize: Int = DEFAULT_CHUNK_SIZE
+) {
 
     constructor(bytes: ByteArray) : this(ByteBuffer.wrap(bytes))
+
+    constructor(bytes: ByteArray, chunkSize: Int) : this(ByteBuffer.wrap(bytes), chunkSize)
+
+    init {
+        require(chunkSize > 0) { "chunkSize must be positive" }
+    }
 
     private val bytes: ByteBuffer = source.slice().asReadOnlyBuffer()
     private val byteCount: Int = bytes.limit()
@@ -173,6 +187,8 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
 
     internal val isLineIndexReady: Boolean
         get() = lineIndex != null
+
+    internal fun lineStartsSnapshot(): IntArray? = lineIndex?.lineStarts?.copyOf()
 
     /**
      * Builds the line-start index on the calling thread. Call it from a
@@ -246,29 +262,61 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
     }
 
     fun keySequence(maxCodePointLength: Int = Int.MAX_VALUE): Sequence<String> = sequence {
-        val index = lineIndex
-        if (index != null) {
-            for (lineIndex in index.lineStarts.indices) {
-                val start = index.lineStarts[lineIndex]
-                val end = lineEnd(index, lineIndex)
-                val tab = findTab(start, end)
-                if (tab > start) {
-                    val key = decode(start, tab)
-                    if (key.codePointCount(0, key.length) > maxCodePointLength) break
-                    yield(key)
+        val view = bytes.duplicate()
+        val buffer: Buffer = view
+        val chunk = ByteArray(chunkSize)
+        var keyBytes = ByteArray(64)
+        var keyLength = 0
+        var offset = dataStart
+        var lineStart = dataStart
+        var firstTab = -1
+        var keyCodePointLength = 0
+        var done = false
+        while (offset < byteCount && !done) {
+            val length = minOf(chunkSize, byteCount - offset)
+            // Through Buffer, because ByteBuffer.position(int) only has the
+            // covariant ByteBuffer return type on newer Android releases.
+            buffer.position(offset)
+            view.get(chunk, 0, length)
+            var index = 0
+            while (index < length) {
+                val byte = chunk[index].toInt() and 0xFF
+                val position = offset + index
+                if (byte == LINE_FEED) {
+                    if (firstTab <= lineStart) {
+                        done = true
+                        break
+                    }
+                    if (keyCodePointLength > maxCodePointLength) {
+                        done = true
+                        break
+                    }
+                    yield(String(keyBytes, 0, keyLength, Charsets.UTF_8))
+                    lineStart = position + 1
+                    firstTab = -1
+                    keyCodePointLength = 0
+                    keyLength = 0
+                } else if (firstTab < 0) {
+                    if (byte == TAB) {
+                        firstTab = position
+                    } else {
+                        if (keyLength == keyBytes.size) {
+                            keyBytes = keyBytes.copyOf(keyBytes.size * 2)
+                        }
+                        keyBytes[keyLength++] = byte.toByte()
+                        if ((byte and 0xC0) != 0x80) {
+                            keyCodePointLength++
+                        }
+                    }
                 }
+                index++
             }
-        } else {
-            var start = dataStart
-            while (start < byteCount) {
-                val end = findLineEnd(start)
-                val tab = findTab(start, end)
-                if (tab <= start) break
-                val key = decode(start, tab)
-                if (key.codePointCount(0, key.length) > maxCodePointLength) break
-                yield(key)
-                start = nextLineStart(end)
-            }
+            offset += length
+        }
+        if (!done && lineStart < byteCount && firstTab > lineStart &&
+            keyCodePointLength <= maxCodePointLength
+        ) {
+            yield(String(keyBytes, 0, keyLength, Charsets.UTF_8))
         }
     }
 
@@ -326,19 +374,59 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
         var starts = IntArray(1024)
         var count = 0
         var lastEnd = 0
-        var start = dataStart
-        while (start < byteCount) {
-            val end = findLineEnd(start)
-            if (findTab(start, end) <= start) break
+        forEachDataLine { start, end, firstTab, _ ->
+            if (firstTab <= start) return@forEachDataLine false
             if (count == starts.size) {
                 starts = starts.copyOf(starts.size * 2)
             }
             starts[count++] = start
             lastEnd = end
-            start = nextLineStart(end)
+            true
         }
         val lineStarts = if (count == starts.size) starts else starts.copyOf(count)
         return LineIndex(lineStarts, lastEnd, buildLengthRanges(lineStarts, lastEnd))
+    }
+
+    private inline fun forEachDataLine(
+        visit: (start: Int, end: Int, firstTab: Int, keyCodePointLength: Int) -> Boolean
+    ) {
+        if (dataStart >= byteCount) return
+        val view = bytes.duplicate()
+        val buffer: Buffer = view
+        val chunk = ByteArray(chunkSize)
+        var offset = dataStart
+        var lineStart = dataStart
+        var firstTab = -1
+        var keyCodePointLength = 0
+        while (offset < byteCount) {
+            val length = minOf(chunkSize, byteCount - offset)
+            // Through Buffer, because ByteBuffer.position(int) only has the
+            // covariant ByteBuffer return type on newer Android releases.
+            buffer.position(offset)
+            view.get(chunk, 0, length)
+            var index = 0
+            while (index < length) {
+                val byte = chunk[index].toInt() and 0xFF
+                val position = offset + index
+                if (byte == LINE_FEED) {
+                    if (!visit(lineStart, position, firstTab, keyCodePointLength)) return
+                    lineStart = position + 1
+                    firstTab = -1
+                    keyCodePointLength = 0
+                } else if (firstTab < 0) {
+                    if (byte == TAB) {
+                        firstTab = position
+                    } else if ((byte and 0xC0) != 0x80) {
+                        keyCodePointLength++
+                    }
+                }
+                index++
+            }
+            offset += length
+        }
+        if (lineStart < byteCount) {
+            visit(lineStart, byteCount, firstTab, keyCodePointLength)
+        }
     }
 
     private fun buildLengthRanges(lineStarts: IntArray, lastLineEnd: Int): List<LengthRange> {
@@ -366,6 +454,9 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
     }
 
     private fun buildWalkingLengthRanges(): List<WalkingLengthRange> {
+        // Built lazily on the first pre-index prefix lookup, possibly on the
+        // main thread during start-up, so binary-search the length boundaries
+        // instead of scanning the whole file.
         val result = mutableListOf<WalkingLengthRange>()
         var start = dataStart
         while (start < byteCount) {
@@ -626,10 +717,10 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
         if (end > start && byteAt(end - 1) == CARRIAGE_RETURN) end - 1 else end
 
     private fun decode(start: Int, end: Int): String {
-        if (end <= start) return ""
-        val result = ByteArray(end - start)
-        for (index in result.indices) result[index] = bytes.get(start + index)
-        return result.toString(Charsets.UTF_8)
+        val length = end - start
+        if (length <= 0) return ""
+        val source = copyBytes(start, length)
+        return String(source, 0, length, Charsets.UTF_8)
     }
 
     private fun countEntries(): Int {
@@ -732,6 +823,7 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
         private const val MAX_PREFIX_MATCHING_ROWS = 64
         private const val MAX_PREFIX_CANDIDATES_PER_ROW = 4
         private const val LOOKUP_CACHE_CAPACITY = 256
+        private const val DEFAULT_CHUNK_SIZE = 64 * 1024
 
         private fun hasUnpairedSurrogate(value: String): Boolean {
             var index = 0

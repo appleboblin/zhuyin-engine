@@ -33,9 +33,17 @@ internal fun runTiming(dataDir: Path) {
     val loadStart = System.nanoTime()
     ZhuyinDictionary.initialize(dictionaryBytes)
     val loadNanos = System.nanoTime() - loadStart
+    // The app can answer a prefix lookup on the main thread before the
+    // background warmup starts; time that first lookup while walking the file.
+    val firstPrefixStart = System.nanoTime()
+    ZhuyinDictionary.getPrefixCandidates("ㄓㄨ", PREFIX_LIMIT)
+    val firstPrefixNanos = System.nanoTime() - firstPrefixStart
     // Match the app's background warmup, but wait here so the timed lookups
     // measure the ready line index instead of the pre-index fallback.
-    ZhuyinDictionary.preloadForTyping(PREFIX_LIMIT).get()
+    var lineIndexNanos = 0L
+    val preloadStart = System.nanoTime()
+    ZhuyinDictionary.preloadForTyping(PREFIX_LIMIT) { nanos -> lineIndexNanos = nanos }.get()
+    val preloadNanos = System.nanoTime() - preloadStart
 
     val lexicon = object : ZhuyinLexicon {
         override fun candidates(reading: String): List<String>? =
@@ -79,6 +87,21 @@ internal fun runTiming(dataDir: Path) {
     val prefixNanos = System.nanoTime() - prefixStart
 
     println(String.format(Locale.ROOT, "load:             %.2f ms", loadNanos / 1_000_000.0))
+    println(
+        String.format(
+            Locale.ROOT,
+            "first prefix:     %.2f ms",
+            firstPrefixNanos / 1_000_000.0
+        )
+    )
+    println(String.format(Locale.ROOT, "preload:          %.2f ms", preloadNanos / 1_000_000.0))
+    println(
+        String.format(
+            Locale.ROOT,
+            "prepareLineIndex: %.2f ms",
+            lineIndexNanos / 1_000_000.0
+        )
+    )
     println(
         String.format(
             Locale.ROOT,
