@@ -393,6 +393,10 @@ class SortedTsvDictionaryTest {
                 indexedReference.lineStartsSnapshot()
             )
             assertEquals(label, expectedLookups, lookups(indexedReference))
+            val maxLengths = listOf(1, 2, 4, Int.MAX_VALUE)
+            val expectedKeys = maxLengths.associateWith { max ->
+                referenceKeys(bytes, max)
+            }
 
             for (chunkSize in 1..bytes.size) {
                 val reader = SortedTsvDictionary(bytes, chunkSize)
@@ -402,6 +406,13 @@ class SortedTsvDictionaryTest {
                     expectedLookups,
                     lookups(reader)
                 )
+                for (max in maxLengths) {
+                    assertEquals(
+                        "$label chunk $chunkSize walking keys max $max",
+                        expectedKeys.getValue(max),
+                        reader.keySequence(max).toList()
+                    )
+                }
                 reader.prepareLineIndex()
                 assertTrue("$label chunk $chunkSize", reader.isLineIndexReady)
                 assertArrayEquals(
@@ -409,6 +420,13 @@ class SortedTsvDictionaryTest {
                     expectedStarts,
                     reader.lineStartsSnapshot()
                 )
+                for (max in maxLengths) {
+                    assertEquals(
+                        "$label chunk $chunkSize indexed keys max $max",
+                        expectedKeys.getValue(max),
+                        reader.keySequence(max).toList()
+                    )
+                }
 
                 val indexed = SortedTsvDictionary(bytes, chunkSize)
                 indexed.prepareLineIndex()
@@ -466,6 +484,51 @@ class SortedTsvDictionaryTest {
             start = nextLineStart(end)
         }
         return starts.toIntArray()
+    }
+
+    private fun referenceKeys(bytes: ByteArray, maxCodePointLength: Int): List<String> {
+        fun byteAt(index: Int): Int = bytes[index].toInt() and 0xFF
+        fun findLineEnd(start: Int): Int {
+            var cursor = start
+            while (cursor < bytes.size && byteAt(cursor) != '\n'.code) cursor++
+            return cursor
+        }
+        fun nextLineStart(lineEnd: Int): Int =
+            if (lineEnd < bytes.size) lineEnd + 1 else bytes.size
+        fun findTab(start: Int, end: Int): Int {
+            for (index in start until end) {
+                if (byteAt(index) == '\t'.code) return index
+            }
+            return -1
+        }
+        fun isHeaderOrBlank(start: Int, end: Int): Boolean {
+            if (start >= end) return true
+            if (byteAt(start) == '#'.code) return true
+            for (index in start until end) {
+                when (byteAt(index)) {
+                    ' '.code, '\t'.code, '\r'.code -> Unit
+                    else -> return false
+                }
+            }
+            return true
+        }
+        var start = 0
+        while (start < bytes.size) {
+            val end = findLineEnd(start)
+            if (!isHeaderOrBlank(start, end)) break
+            start = nextLineStart(end)
+        }
+        val keys = mutableListOf<String>()
+        while (start < bytes.size) {
+            val end = findLineEnd(start)
+            val tab = findTab(start, end)
+            if (tab <= start) break
+            val key = String(bytes, start, tab - start, Charsets.UTF_8)
+            if (key.codePointCount(0, key.length) > maxCodePointLength) break
+            keys += key
+            start = nextLineStart(end)
+        }
+        return keys
     }
 
     private fun lookups(reader: SortedTsvDictionary): List<Any?> = listOf(
