@@ -454,29 +454,37 @@ internal class SortedTsvDictionary(
     }
 
     private fun buildWalkingLengthRanges(): List<WalkingLengthRange> {
+        // Built lazily on the first pre-index prefix lookup, possibly on the
+        // main thread during start-up, so binary-search the length boundaries
+        // instead of scanning the whole file.
         val result = mutableListOf<WalkingLengthRange>()
-        var currentLength = -1
-        var currentStart = dataStart
-        forEachDataLine { start, _, firstTab, keyCodePointLength ->
-            if (firstTab <= start) {
-                if (currentLength >= 0) {
-                    result.add(WalkingLengthRange(currentLength, currentStart, start))
-                    currentLength = -1
+        var start = dataStart
+        while (start < byteCount) {
+            val end = findLineEnd(start)
+            val tab = findTab(start, end)
+            if (tab <= start) break
+            val key = decode(start, tab)
+            val length = key.codePointCount(0, key.length)
+            var low = nextLineStart(end)
+            var high = byteCount
+            while (low < high) {
+                val middle = low + (high - low) / 2
+                val lineStart = findLineStart(middle, low)
+                val lineEnd = findLineEnd(lineStart)
+                val lineTab = findTab(lineStart, lineEnd)
+                if (lineTab <= lineStart) {
+                    high = lineStart
+                    continue
                 }
-                return@forEachDataLine false
+                val middleKey = decode(lineStart, lineTab)
+                if (middleKey.codePointCount(0, middleKey.length) <= length) {
+                    low = nextLineStart(lineEnd)
+                } else {
+                    high = lineStart
+                }
             }
-            if (currentLength < 0) {
-                currentLength = keyCodePointLength
-                currentStart = start
-            } else if (keyCodePointLength != currentLength) {
-                result.add(WalkingLengthRange(currentLength, currentStart, start))
-                currentLength = keyCodePointLength
-                currentStart = start
-            }
-            true
-        }
-        if (currentLength >= 0) {
-            result.add(WalkingLengthRange(currentLength, currentStart, byteCount))
+            result.add(WalkingLengthRange(length, start, low))
+            start = low
         }
         return result
     }
