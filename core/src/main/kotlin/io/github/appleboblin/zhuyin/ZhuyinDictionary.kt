@@ -10,6 +10,7 @@
 package io.github.appleboblin.zhuyin
 
 import java.io.InputStream
+import java.nio.Buffer
 import java.nio.ByteBuffer
 import java.util.concurrent.Future
 import java.util.concurrent.FutureTask
@@ -131,7 +132,7 @@ internal fun readToBuffer(input: InputStream): ByteBuffer =
  * row indices rather than scanning bytes for line boundaries. Keys are compared
  * as UTF-8 bytes without decoding them; only matched rows are decoded into
  * candidate strings. Keys and values are not retained as a process-wide object
- * graph. Absolute buffer reads keep concurrent lookups safe.
+ * graph. Per-thread buffer views keep concurrent lookups safe.
  */
 internal class SortedTsvDictionary(source: ByteBuffer) {
 
@@ -147,8 +148,10 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
         buildWalkingLengthRanges()
     }
     private val lookupCacheLock = Any()
-    private val lineScratch: ThreadLocal<ByteArray> =
-        ThreadLocal.withInitial { ByteArray(64) }
+    private val lineScratch: ThreadLocal<LineScratch> =
+        object : ThreadLocal<LineScratch>() {
+            override fun initialValue(): LineScratch = LineScratch(bytes.duplicate())
+        }
     private val candidateCache = object : LinkedHashMap<String, List<String>>(
         LOOKUP_CACHE_CAPACITY,
         0.75f,
@@ -530,13 +533,15 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
     }
 
     private fun copyBytes(start: Int, length: Int): ByteArray {
-        var scratch = lineScratch.get()
-        if (scratch.size < length) {
-            scratch = ByteArray(maxOf(length, scratch.size * 2))
-            lineScratch.set(scratch)
+        val scratch = lineScratch.get()
+        if (scratch.bytes.size < length) {
+            scratch.bytes = ByteArray(maxOf(length, scratch.bytes.size * 2))
         }
-        bytes.get(start, scratch, 0, length)
-        return scratch
+        // Through Buffer, because ByteBuffer.position(int) only has the
+        // covariant ByteBuffer return type on newer Android releases.
+        scratch.buffer.position(start)
+        scratch.view.get(scratch.bytes, 0, length)
+        return scratch.bytes
     }
 
     private fun lineEnd(index: LineIndex, lineIndex: Int): Int =
@@ -642,6 +647,12 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
     }
 
     private fun byteAt(index: Int): Int = bytes.get(index).toInt() and 0xFF
+
+    private class LineScratch(view: ByteBuffer) {
+        val view: ByteBuffer = view
+        val buffer: Buffer = view
+        var bytes: ByteArray = ByteArray(64)
+    }
 
     private data class LineBounds(val start: Int, val end: Int)
 
