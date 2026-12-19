@@ -10,6 +10,7 @@
 package io.github.appleboblin.zhuyin
 
 import java.io.InputStream
+import java.nio.Buffer
 import java.nio.ByteBuffer
 import java.util.concurrent.Future
 import java.util.concurrent.FutureTask
@@ -131,7 +132,7 @@ internal fun readToBuffer(input: InputStream): ByteBuffer =
  * row indices rather than scanning bytes for line boundaries. Keys are compared
  * as UTF-8 bytes without decoding them; only matched rows are decoded into
  * candidate strings. Keys and values are not retained as a process-wide object
- * graph. Absolute buffer reads keep concurrent lookups safe.
+ * graph. Per-thread buffer views keep concurrent lookups safe.
  */
 internal class SortedTsvDictionary(source: ByteBuffer) {
 
@@ -147,6 +148,10 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
         buildWalkingLengthRanges()
     }
     private val lookupCacheLock = Any()
+    private val lineScratch: ThreadLocal<LineScratch> =
+        object : ThreadLocal<LineScratch>() {
+            override fun initialValue(): LineScratch = LineScratch(bytes.duplicate())
+        }
     private val candidateCache = object : LinkedHashMap<String, List<String>>(
         LOOKUP_CACHE_CAPACITY,
         0.75f,
@@ -194,7 +199,7 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
     }
 
     fun getCandidates(key: String): List<String>? {
-        if (key.isEmpty()) return null
+        if (key.isEmpty() || hasUnpairedSurrogate(key)) return null
         synchronized(lookupCacheLock) {
             candidateCache[key]?.let { cached ->
                 return cached.takeIf { it.isNotEmpty() }
@@ -221,7 +226,7 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
      * answers without waiting.
      */
     fun getPrefixCandidates(prefix: String, limit: Int): List<String> {
-        if (prefix.isEmpty() || limit <= 0) return emptyList()
+        if (prefix.isEmpty() || limit <= 0 || hasUnpairedSurrogate(prefix)) return emptyList()
 
         val cacheKey = PrefixCacheKey(prefix, limit)
         synchronized(lookupCacheLock) {
@@ -268,6 +273,7 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
     }
 
     private fun findLine(target: String): LineBounds? {
+        if (hasUnpairedSurrogate(target)) return null
         val index = lineIndex
         return if (index != null) findLineIndexed(target, index) else findLineWalking(target)
     }
@@ -276,6 +282,8 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
         val targetLength = target.codePointCount(0, target.length)
         val range = index.lengthRanges.firstOrNull { it.codePointLength == targetLength }
             ?: return null
+        // findLine rejects unpaired surrogates, so UTF-8 encoding is one-to-one
+        // and preserves code-point order.
         val targetBytes = target.toByteArray(Charsets.UTF_8)
         var low = range.firstLine
         var high = range.endLineExclusive
@@ -396,6 +404,8 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
         index: LineIndex
     ): List<String> {
         val prefixLength = prefix.codePointCount(0, prefix.length)
+        // getPrefixCandidates rejects unpaired surrogates, so UTF-8 encoding is
+        // one-to-one and preserves code-point order.
         val prefixBytes = prefix.toByteArray(Charsets.UTF_8)
         val scorer = PrefixScorer(MAX_PREFIX_CANDIDATES_PER_ROW)
         var matchingRows = 0
@@ -492,28 +502,46 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
     private fun compareLineKey(index: LineIndex, lineIndex: Int, key: ByteArray): Int {
         val start = index.lineStarts[lineIndex]
         val end = lineEnd(index, lineIndex)
-        var position = start
+        val length = end - start
+        if (length <= 0) return if (key.isEmpty()) 0 else -1
+        val line = copyBytes(start, length)
         var keyIndex = 0
-        while (position < end) {
-            val byte = byteAt(position)
+        var linePosition = 0
+        while (linePosition < length) {
+            val byte = line[linePosition].toInt() and 0xFF
             if (byte == TAB) {
                 return if (keyIndex < key.size) -1 else 0
             }
             if (keyIndex >= key.size) return 1
             val keyByte = key[keyIndex].toInt() and 0xFF
             if (byte != keyByte) return byte.compareTo(keyByte)
-            position++
+            linePosition++
             keyIndex++
         }
         return if (keyIndex < key.size) -1 else 0
     }
 
     private fun keyStartsWith(start: Int, tab: Int, prefix: ByteArray): Boolean {
-        if (tab - start < prefix.size) return false
+        val keyLength = tab - start
+        if (keyLength < prefix.size) return false
+        if (prefix.isEmpty()) return true
+        val key = copyBytes(start, prefix.size)
         for (index in prefix.indices) {
-            if (byteAt(start + index) != (prefix[index].toInt() and 0xFF)) return false
+            if (key[index] != prefix[index]) return false
         }
         return true
+    }
+
+    private fun copyBytes(start: Int, length: Int): ByteArray {
+        val scratch = lineScratch.get()
+        if (scratch.bytes.size < length) {
+            scratch.bytes = ByteArray(maxOf(length, scratch.bytes.size * 2))
+        }
+        // Through Buffer, because ByteBuffer.position(int) only has the
+        // covariant ByteBuffer return type on newer Android releases.
+        scratch.buffer.position(start)
+        scratch.view.get(scratch.bytes, 0, length)
+        return scratch.bytes
     }
 
     private fun lineEnd(index: LineIndex, lineIndex: Int): Int =
@@ -585,8 +613,11 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
         if (lineEnd < byteCount) lineEnd + 1 else byteCount
 
     private fun findTab(start: Int, end: Int): Int {
-        for (index in start until end) {
-            if (byteAt(index) == TAB) return index
+        val length = end - start
+        if (length <= 0) return -1
+        val line = copyBytes(start, length)
+        for (index in 0 until length) {
+            if ((line[index].toInt() and 0xFF) == TAB) return start + index
         }
         return -1
     }
@@ -616,6 +647,12 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
     }
 
     private fun byteAt(index: Int): Int = bytes.get(index).toInt() and 0xFF
+
+    private class LineScratch(view: ByteBuffer) {
+        val view: ByteBuffer = view
+        val buffer: Buffer = view
+        var bytes: ByteArray = ByteArray(64)
+    }
 
     private data class LineBounds(val start: Int, val end: Int)
 
@@ -695,6 +732,24 @@ internal class SortedTsvDictionary(source: ByteBuffer) {
         private const val MAX_PREFIX_MATCHING_ROWS = 64
         private const val MAX_PREFIX_CANDIDATES_PER_ROW = 4
         private const val LOOKUP_CACHE_CAPACITY = 256
+
+        private fun hasUnpairedSurrogate(value: String): Boolean {
+            var index = 0
+            while (index < value.length) {
+                val char = value[index]
+                if (char.isHighSurrogate()) {
+                    if (index + 1 >= value.length || !value[index + 1].isLowSurrogate()) {
+                        return true
+                    }
+                    index += 2
+                } else if (char.isLowSurrogate()) {
+                    return true
+                } else {
+                    index++
+                }
+            }
+            return false
+        }
 
         private fun compareKeyToPrefix(key: String, prefix: String): Int {
             var keyIndex = 0

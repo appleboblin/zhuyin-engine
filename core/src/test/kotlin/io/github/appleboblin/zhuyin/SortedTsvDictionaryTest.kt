@@ -247,6 +247,56 @@ class SortedTsvDictionaryTest {
     }
 
     @Test
+    fun unpairedSurrogatesReturnNoMatchesBeforeAndAfterLineIndex() {
+        val entries = arrayOf(
+            "?" to "問",
+            "??" to "問問",
+            "ㄅ" to "不",
+            "ㄅ?" to "不問",
+            "\uD83D\uDE00" to "笑"
+        )
+        fun assertValidSurrogatePair(reader: SortedTsvDictionary) {
+            val emoji = "\uD83D\uDE00"
+            assertEquals(listOf("笑"), reader.getCandidates(emoji))
+            assertEquals(listOf("笑"), reader.getPrefixCandidates(emoji, 5))
+            assertTrue(emoji in reader.keys)
+        }
+        fun assertRejected(reader: SortedTsvDictionary) {
+            for (query in listOf(
+                "\uD800",
+                "\uDC00",
+                "ㄅ\uD800",
+                "\uD800\uD83D\uDE00"
+            )) {
+                assertNull("getCandidates($query)", reader.getCandidates(query))
+                assertEquals(
+                    "getPrefixCandidates($query)",
+                    emptyList<String>(),
+                    reader.getPrefixCandidates(query, 5)
+                )
+                assertFalse("keys.contains($query)", query in reader.keys)
+            }
+            assertValidSurrogatePair(reader)
+        }
+
+        val unprepared = readerOf(*entries)
+        assertFalse(unprepared.isLineIndexReady)
+        assertRejected(unprepared)
+        assertFalse(unprepared.isLineIndexReady)
+
+        val promoted = readerOf(*entries)
+        assertRejected(promoted)
+        promoted.prepareLineIndex()
+        assertTrue(promoted.isLineIndexReady)
+        assertRejected(promoted)
+
+        val indexed = readerOf(*entries)
+        indexed.prepareLineIndex()
+        assertTrue(indexed.isLineIndexReady)
+        assertRejected(indexed)
+    }
+
+    @Test
     fun constructionDoesNotBuildLineIndexAndLookupsMatchAfterItIsReady() {
         val content = dictionaryText(
             listOf(
